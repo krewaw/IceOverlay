@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a visual glitch, crash, or icing bug in IceOverlay
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in what you can so it's easier to reproduce.
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: IceOverlay version
+      placeholder: e.g. v2.2.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: sim_renderer
+    attributes:
+      label: X-Plane version & renderer
+      options:
+        - X-Plane 11.50+ (Vulkan)
+        - X-Plane 11.50+ (OpenGL)
+        - X-Plane 12 (untested)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    id: aircraft
+    attributes:
+      label: Aircraft & variant
+      placeholder: e.g. Zibo B738 / ToLiss A320 (CEO/NEO) / Default C172
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and how to reproduce it (e.g. Manual Test vs Auto Weather, anti-ice switches ON/OFF, outside vs cockpit view).
+      placeholder: Steps to reproduce and what looks wrong...
+    validations:
+      required: true
+
+  - type: textarea
+    id: media_logs
+    attributes:
+      label: Screenshots & Log.txt snippet
+      description: Drag and drop screenshots and paste any `[IceOverlay]` lines from X-Plane's `Log.txt`.
+      placeholder: Paste [IceOverlay] log lines here (optional)

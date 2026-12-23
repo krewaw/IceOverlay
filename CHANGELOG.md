@@ -6,6 +6,8 @@
   - Expanded `.gitignore` with `build_tests/`, `sdk_dl/`, `downloaded_bins/`, `pkg/`, and `*.xpl`.
   - Removed stray `docs/AI_DEBUG_REPORT_RELEASE_FAILURE.md`.
   - Added `CHANGELOG.md` and bumped version to `2.2.1`.
+  - Switched plugin `LICENSE` to GNU GPL v3.0 (Dear ImGui remains MIT, Roboto remains Apache 2.0).
+  - Added GitHub Issue templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feedback.yml`, `config.yml`).
 
 ## v2.2 (pre-release)
 - **Geometry & Zones:**

@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/krewaw/IceOverlay/actions/workflows/build.yml/badge.svg)](https://github.com/krewaw/IceOverlay/actions/workflows/build.yml)
 ![X-Plane](https://img.shields.io/badge/X--Plane-11.50%2B-0b66c3)
-![License](https://img.shields.io/badge/License-MIT-green)
+![License](https://img.shields.io/badge/License-GPL--3.0-blue)
 
 Experimental visual icing overlay plugin for **X-Plane 11.50+**. Provided **as is**, without warranty or guarantee of working correctly on any specific aircraft, add-on, OS, or graphics backend.
 
@@ -51,6 +51,6 @@ cmake --build build --config Release
 ```
 
 ## License & Third-Party Notices
-- Plugin source code: [MIT License](LICENSE).
+- Plugin source code: [GNU GPL v3.0](LICENSE).
 - Dear ImGui: MIT (`third_party/imgui/LICENSE.txt`).
 - Roboto font: Apache 2.0 (`third_party/fonts/LICENSE-Roboto.txt`).

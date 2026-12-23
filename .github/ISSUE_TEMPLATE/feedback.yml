@@ -1,0 +1,17 @@
+name: Feedback / Aircraft report
+description: Share feedback, feature ideas, or how IceOverlay works on a specific aircraft
+title: "[Feedback]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: aircraft
+    attributes:
+      label: Aircraft (if applicable)
+      placeholder: e.g. ToLiss A320 / Zibo B738 / Toliss A321
+  - type: textarea
+    id: details
+    attributes:
+      label: Feedback or suggestion
+      placeholder: What worked well, what didn't, or what would you like to see improved?
+    validations:
+      required: true
