@@ -30,4 +30,19 @@ inline Vec3 body_to_local(const Vec3& v, float phi_deg, float the_deg, float psi
     return {q.x * ch - q.z * sh, q.y, q.x * sh + q.z * ch};
 }
 
+// Exact inverse of body_to_local (local world -> aircraft body frame).
+inline Vec3 local_to_body(const Vec3& v, float phi_deg, float the_deg, float psi_deg) {
+    constexpr float k = 3.14159265358979323846f / 180.0f;
+    const float cp = std::cos(phi_deg * k), sp = std::sin(phi_deg * k);
+    const float ct = std::cos(the_deg * k), st = std::sin(the_deg * k);
+    const float ch = std::cos(psi_deg * k), sh = std::sin(psi_deg * k);
+
+    // undo heading: rotation about +Y by +psi
+    const Vec3 q{v.x * ch + v.z * sh, v.y, -v.x * sh + v.z * ch};
+    // undo pitch: rotation about +X by -theta
+    const Vec3 r{q.x, q.y * ct + q.z * st, -q.y * st + q.z * ct};
+    // undo roll: rotation about +Z by +phi
+    return {r.x * cp - r.y * sp, r.x * sp + r.y * cp, r.z};
+}
+
 } // namespace ice

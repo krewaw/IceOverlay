@@ -1,4 +1,4 @@
-// IceOverlay v2.2.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.3 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -51,9 +52,9 @@ ice::SimInputs       g_last_inputs;
 float g_nudge_y = 0.0f;
 float g_nudge_z = 0.0f;
 int   g_nudge_step_idx = 1;
-float g_ui_scale = 1.0f;
 int   g_glass_style = 0;
 bool  g_glass_double_sided = true;
+float g_ui_scale = 1.0f;
 
 // ---- deferred / automatic rebuild ------------------------------------------------------------
 // Add-on aircraft (ToLiss, Zibo ...) create and fill their datarefs some seconds after
@@ -70,6 +71,32 @@ int   g_auto_builds  = 0;
 bool  g_suggest_autofit = false;
 std::string g_status;
 
+// ---- moving parts ----------------------------------------------------------------------------
+// The ice OBJs are animated by our own proxy datarefs; each frame the aircraft's values are read
+// and handed to every instance. Value i belongs to ice::anim_proxy_name(i).
+struct AnimSource {
+    std::string name;                 // dataref without the [index]
+    int index = -1;
+    XPLMDataRef ref = nullptr;
+};
+std::vector<AnimSource> g_anim_sources;
+std::vector<std::string> g_instance_names;         // proxies in use + stage_level
+float g_anim_values[ice::kMaxAnimDrefs + 4] = {};
+size_t g_res_idx = 1;  // index of res_x in g_instance_names / g_anim_values (stage_level is g_res_idx - 1)
+float g_res_val[3] = {};
+float g_res_log_timer = 0.0f;
+XPLMDataRef g_dref_anim[ice::kMaxAnimDrefs] = {};
+XPLMDataRef g_dref_res[3] = {};
+float g_anim_retry = 0.0f;
+
+static float get_res_cb(void* refcon) {
+    return g_res_val[reinterpret_cast<intptr_t>(refcon)];
+}
+
+static float get_anim_cb(void* refcon) {
+    return g_anim_values[reinterpret_cast<intptr_t>(refcon)];
+}
+
 struct StageSet {
     std::vector<XPLMObjectRef>   objs;
     std::vector<XPLMInstanceRef> insts;
@@ -84,11 +111,13 @@ struct StageSet {
     }
 
     void load(const std::vector<std::string>& paths) {
-        static const char* drefs[] = {"iceoverlay/stage_level", nullptr};
+        std::vector<const char*> drefs;
+        for (const auto& n : g_instance_names) drefs.push_back(n.c_str());
+        drefs.push_back(nullptr);
         destroy();
         for (const auto& p : paths) {
             XPLMObjectRef o = XPLMLoadObject(p.c_str());
-            XPLMInstanceRef i = o ? XPLMCreateInstance(o, drefs) : nullptr;
+            XPLMInstanceRef i = o ? XPLMCreateInstance(o, drefs.data()) : nullptr;
             objs.push_back(o);
             insts.push_back(i);
             // park every stage out of sight until it is wanted
@@ -101,8 +130,7 @@ struct StageSet {
         XPLMDrawInfo_t h{};
         h.structSize = sizeof(h);
         h.y = -50000.0f;
-        float z[1] = {0.0f};
-        XPLMInstanceSetPosition(insts[idx], &h, z);
+        XPLMInstanceSetPosition(insts[idx], &h, g_anim_values);
     }
 
     void hide_all() {
@@ -121,10 +149,7 @@ struct StageSet {
             hide_all();
             active_idx = idx;
         }
-        if (insts[idx]) {
-            float v[1] = {level};
-            XPLMInstanceSetPosition(insts[idx], &di, v);
-        }
+        if (insts[idx]) XPLMInstanceSetPosition(insts[idx], &di, g_anim_values);
     }
 };
 
@@ -134,10 +159,13 @@ StageSet* const g_sets[] = {&g_wings, &g_engines, &g_unheated, &g_frost, &g_fros
 XPLMFlightLoopID g_fl_id = nullptr;
 
 // Published datarefs
-XPLMDataRef g_dref_ice_level    = nullptr;
-XPLMDataRef g_dref_ground_frost = nullptr;
-XPLMDataRef g_dref_glass_ice    = nullptr;
-XPLMDataRef g_dref_stage        = nullptr;
+XPLMDataRef g_dref_ice_level      = nullptr;
+XPLMDataRef g_dref_wings_level    = nullptr;
+XPLMDataRef g_dref_engines_level  = nullptr;
+XPLMDataRef g_dref_unheated_level = nullptr;
+XPLMDataRef g_dref_ground_frost   = nullptr;
+XPLMDataRef g_dref_glass_ice      = nullptr;
+XPLMDataRef g_dref_stage          = nullptr;
 
 // Sim datarefs (any of them may be missing; missing = neutral value)
 struct SimRefs {
@@ -152,10 +180,10 @@ struct SimRefs {
 XPLMMenuID g_menu_id   = nullptr;
 int        g_menu_item = -1;
 
-static float get_ice_level_cb(void*)    { return g_controller.current().exterior_level; }
-static float get_wings_level_cb(void*)  { return g_controller.current().wings_level; }
-static float get_engines_level_cb(void*){ return g_controller.current().engines_level; }
-static float get_unheated_level_cb(void*){ return g_controller.current().unheated_level; }
+static float get_ice_level_cb(void*)      { return g_controller.current().exterior_level; }
+static float get_wings_level_cb(void*)    { return g_controller.current().wings_level; }
+static float get_engines_level_cb(void*)  { return g_controller.current().engines_level; }
+static float get_unheated_level_cb(void*) { return g_controller.current().unheated_level; }
 static float get_ground_frost_cb(void*) { return g_controller.current().ground_frost_level; }
 static float get_glass_ice_cb(void*)    { return g_controller.current().glass_level; }
 static float get_zero_cb(void*)         { return 0.0f; }
@@ -286,14 +314,14 @@ void load_settings() {
         const int n = std::fscanf(f, "%d %d %d %d %d %d %d %d",
                                   &scale, &manual, &e, &gr, &gl, &step, &gstyle, &gdouble);
         if (n >= 6) {
+            if (n >= 7) g_glass_style = std::clamp(gstyle, 0, 1);
+            if (n >= 8) g_glass_double_sided = gdouble != 0;
             g_ui_scale = std::clamp(static_cast<float>(scale) / 100.0f, 0.75f, 2.0f);
             // the mode is deliberately not restored: every session starts in Auto Weather
             g_controller.exterior_opt = e != 0;
             g_controller.ground_frost_opt = gr != 0;
             g_controller.glass_ice_opt = gl != 0;
             g_nudge_step_idx = std::clamp(step, 0, 3);
-            if (n >= 7) g_glass_style = std::clamp(gstyle, 0, 1);
-            if (n >= 8) g_glass_double_sided = gdouble != 0;
         }
         std::fclose(f);
     }
@@ -316,6 +344,50 @@ ice::BuildConfig config_from_profile(const ice::AircraftProfile& p) {
     return cfg;
 }
 
+void set_anim_sources(const std::vector<std::string>& names) {
+    g_anim_sources.clear();
+    g_instance_names.clear();
+    std::memset(g_anim_values, 0, sizeof(g_anim_values));
+    for (size_t i = 0; i < names.size() && i < static_cast<size_t>(ice::kMaxAnimDrefs); ++i) {
+        AnimSource a;
+        a.name = names[i];
+        const size_t lb = a.name.find('[');
+        if (lb != std::string::npos) {
+            a.index = std::atoi(a.name.c_str() + lb + 1);
+            a.name.resize(lb);
+        }
+        g_anim_sources.push_back(a);
+        g_instance_names.push_back(ice::anim_proxy_name(static_cast<int>(i)));
+    }
+    g_instance_names.push_back("iceoverlay/stage_level");
+    g_res_idx = g_instance_names.size();
+    g_instance_names.push_back("iceoverlay/res_x");
+    g_instance_names.push_back("iceoverlay/res_y");
+    g_instance_names.push_back("iceoverlay/res_z");
+    g_anim_retry = 0.0f;
+}
+
+void read_anim_values(float dt) {
+    g_anim_retry -= dt;
+    const bool retry = g_anim_retry <= 0.0f;
+    if (retry) g_anim_retry = 2.0f;     // add-ons may register their datarefs late
+    for (size_t i = 0; i < g_anim_sources.size(); ++i) {
+        AnimSource& a = g_anim_sources[i];
+        if (!a.ref && retry) a.ref = XPLMFindDataRef(a.name.c_str());
+        if (!a.ref) continue;
+        const XPLMDataTypeID t = XPLMGetDataRefTypes(a.ref);
+        float v = g_anim_values[i];
+        if (a.index >= 0) {
+            int iv = 0;
+            if (t & xplmType_FloatArray) XPLMGetDatavf(a.ref, &v, a.index, 1);
+            else if ((t & xplmType_IntArray) && XPLMGetDatavi(a.ref, &iv, a.index, 1) == 1) v = static_cast<float>(iv);
+        } else if (t & xplmType_Float)  v = XPLMGetDataf(a.ref);
+        else if (t & xplmType_Double)   v = static_cast<float>(XPLMGetDatad(a.ref));
+        else if (t & xplmType_Int)      v = static_cast<float>(XPLMGetDatai(a.ref));
+        g_anim_values[i] = v;
+    }
+}
+
 void rebuild_for_current_aircraft() {
     destroy_instances();
     const std::string acf = get_user_acf_path();
@@ -326,7 +398,7 @@ void rebuild_for_current_aircraft() {
     g_last_profile = ice::load_aircraft_profile(g_plugin_dir + "/profiles", g_last_scan.aircraft_id, acf);
     g_build_cfg = config_from_profile(g_last_profile);
     g_build_cfg.glass_style = g_glass_style;
-    g_build_cfg.glass_double_sided = g_glass_double_sided;
+    if (!g_last_profile.has_glass_double) g_build_cfg.glass_double_sided = g_glass_double_sided;
 
     if (!load_nudge() && g_last_profile.has_nudge_default) {
         g_nudge_y = g_last_profile.nudge_y_m;
@@ -342,6 +414,8 @@ void rebuild_for_current_aircraft() {
         return;
     }
 
+    set_anim_sources(g_last_stats.anim_drefs);
+    read_anim_values(0.0f);
     g_wings.load(g_last_stats.wings_stage_paths);
     g_engines.load(g_last_stats.engines_stage_paths);
     g_unheated.load(g_last_stats.unheated_stage_paths);
@@ -352,9 +426,10 @@ void rebuild_for_current_aircraft() {
     g_probe.load(g_last_stats.probe_stage_paths);
 
     char summary[256];
-    std::snprintf(summary, sizeof(summary), "Ready: %s  (rime %zu, frost %zu, glass %zu tris, %d hidden)",
-                  g_last_scan.aircraft_id.c_str(), g_last_stats.exterior_tris,
-                  g_last_stats.ground_frost_tris, g_last_stats.glass_tris, g_last_stats.hidden_src_objs);
+    std::snprintf(summary, sizeof(summary), "Ready: %s  (W %zu / E %zu / U %zu, frost %zu, glass %zu, %zu anim)",
+                  g_last_scan.aircraft_id.c_str(), g_last_stats.wings_tris, g_last_stats.engines_tris,
+                  g_last_stats.unheated_tris, g_last_stats.ground_frost_tris, g_last_stats.glass_tris,
+                  g_last_stats.anim_drefs.size());
     set_status(summary);
 }
 
@@ -368,8 +443,7 @@ void on_aircraft_loaded() {
     g_next_check = 0.0f;
     g_auto_builds = 0;
     g_suggest_autofit = false;
-    set_status("Waiting for the aircraft to initialise...");
-    schedule_rebuild(kLoadDelay);
+    set_status("Click 'Rebuild ice cache' in Aircraft tab to build.");
 }
 
 void rebuild_tick(float dt) {
@@ -379,24 +453,7 @@ void rebuild_tick(float dt) {
         if (g_rebuild_in <= 0.0f) {
             g_rebuild_in = -1.0f;
             rebuild_for_current_aircraft();
-            g_next_check = g_since_load + 2.0f;
         }
-        return;
-    }
-    if (g_since_load < g_next_check || g_auto_builds >= kMaxAutoBuild) return;
-    const bool early = g_since_load < kWatchWindow;
-    g_next_check = g_since_load + (early ? 2.0f : 10.0f);
-
-    std::vector<ice::DrefCheck> watch;
-    for (const auto& c : g_last_stats.dref_checks)
-        // after start-up only whole-object switches (engine variant, livery parts) matter
-        if (early || c.kind == ice::DrefCheck::ObjHide) watch.push_back(c);
-
-    const bool nothing_built = !g_last_stats.ok && early && g_since_load > 12.0f && g_auto_builds == 0;
-    if (nothing_built || ice::dref_checks_changed(watch, eval_dref_in_xp)) {
-        ++g_auto_builds;
-        set_status("Aircraft configuration changed - rebuilding");
-        schedule_rebuild(1.5f);
     }
 }
 
@@ -421,7 +478,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.1 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.3 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -584,12 +641,44 @@ float flight_loop_cb(float elapsed, float, int, void*) {
     di.pitch   = XPLMGetDataf(g_ref.the);
     di.heading = XPLMGetDataf(g_ref.psi);
     di.roll    = XPLMGetDataf(g_ref.phi);
-    // add the manual correction in double precision, round to the SDK's floats only once
+    // Add manual correction in double precision, round to float once, and compensate the
+    // sub-float residual inside the OBJ via ANIM_trans in aircraft body frame.
     const ice::Vec3 n = ice::body_to_local({0.0f, g_nudge_y, g_nudge_z}, di.roll, di.pitch, di.heading);
-    di.x = static_cast<float>(XPLMGetDatad(g_ref.x) + n.x);
-    di.y = static_cast<float>(XPLMGetDatad(g_ref.y) + n.y);
-    di.z = static_cast<float>(XPLMGetDatad(g_ref.z) + n.z);
+    const double wx = XPLMGetDatad(g_ref.x);
+    const double wy = XPLMGetDatad(g_ref.y);
+    const double wz = XPLMGetDatad(g_ref.z);
+    const double tx = wx + n.x;
+    const double ty = wy + n.y;
+    const double tz = wz + n.z;
+    di.x = static_cast<float>(tx);
+    di.y = static_cast<float>(ty);
+    di.z = static_cast<float>(tz);
 
+    const ice::Vec3 res_local = {
+        static_cast<float>(tx - static_cast<double>(di.x)),
+        static_cast<float>(ty - static_cast<double>(di.y)),
+        static_cast<float>(tz - static_cast<double>(di.z))
+    };
+    const ice::Vec3 res_body = ice::local_to_body(res_local, di.roll, di.pitch, di.heading);
+    g_res_val[0] = res_body.x;
+    g_res_val[1] = res_body.y;
+    g_res_val[2] = res_body.z;
+    if (g_res_idx + 2 < sizeof(g_anim_values) / sizeof(g_anim_values[0])) {
+        g_anim_values[g_res_idx + 0] = res_body.x;
+        g_anim_values[g_res_idx + 1] = res_body.y;
+        g_anim_values[g_res_idx + 2] = res_body.z;
+    }
+
+    g_res_log_timer += dt;
+    if (g_res_log_timer >= 1.0f) {
+        g_res_log_timer = 0.0f;
+        char rb[160];
+        std::snprintf(rb, sizeof(rb), "pos=(%.2f, %.2f, %.2f) res_body=(%.5f, %.5f, %.5f)",
+                      wx, wy, wz, res_body.x, res_body.y, res_body.z);
+        log_msg(rb);
+    }
+
+    read_anim_values(dt);
     g_wings.update(out.wings_level, di);
     g_engines.update(out.engines_level, di);
     g_unheated.update(out.unheated_level, di);
@@ -662,6 +751,10 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.tris[0] = g_last_stats.exterior_tris;
     m.tris[1] = g_last_stats.ground_frost_tris;
     m.tris[2] = g_last_stats.glass_tris;
+    m.wings_tris = g_last_stats.wings_tris;
+    m.engines_tris = g_last_stats.engines_tris;
+    m.unheated_tris = g_last_stats.unheated_tris;
+    m.anim_dref_count = g_last_stats.anim_drefs.size();
     m.hidden_objs = g_last_stats.hidden_src_objs;
     m.excluded_objs = g_last_stats.excluded_src_objs;
     m.stage_count = g_build_cfg.stage_count;
@@ -752,13 +845,28 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     load_settings();
 
     // Registered before any OBJ is loaded, so the sim can resolve the instance dataref.
-    g_dref_ice_level    = register_float("iceoverlay/ice_level", get_ice_level_cb);
-    register_float("iceoverlay/wings_level", get_wings_level_cb);
-    register_float("iceoverlay/engines_level", get_engines_level_cb);
-    register_float("iceoverlay/unheated_level", get_unheated_level_cb);
-    g_dref_ground_frost = register_float("iceoverlay/ground_frost_level", get_ground_frost_cb);
-    g_dref_glass_ice    = register_float("iceoverlay/glass_ice_level", get_glass_ice_cb);
-    g_dref_stage        = register_float("iceoverlay/stage_level", get_zero_cb);
+    g_dref_ice_level      = register_float("iceoverlay/ice_level", get_ice_level_cb);
+    g_dref_wings_level    = register_float("iceoverlay/wings_level", get_wings_level_cb);
+    g_dref_engines_level  = register_float("iceoverlay/engines_level", get_engines_level_cb);
+    g_dref_unheated_level = register_float("iceoverlay/unheated_level", get_unheated_level_cb);
+    g_dref_ground_frost   = register_float("iceoverlay/ground_frost_level", get_ground_frost_cb);
+    g_dref_glass_ice      = register_float("iceoverlay/glass_ice_level", get_glass_ice_cb);
+    g_dref_stage          = register_float("iceoverlay/stage_level", get_zero_cb);
+    static const char* kResNames[3] = {"iceoverlay/res_x", "iceoverlay/res_y", "iceoverlay/res_z"};
+    for (int i = 0; i < 3; ++i) {
+        void* refcon = reinterpret_cast<void*>(static_cast<intptr_t>(i));
+        g_dref_res[i] = XPLMRegisterDataAccessor(kResNames[i], xplmType_Float, 0,
+                                                 nullptr, nullptr, get_res_cb, nullptr, nullptr, nullptr,
+                                                 nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                 refcon, nullptr);
+    }
+    for (int i = 0; i < ice::kMaxAnimDrefs; ++i) {
+        void* refcon = reinterpret_cast<void*>(static_cast<intptr_t>(i));
+        g_dref_anim[i] = XPLMRegisterDataAccessor(ice::anim_proxy_name(i).c_str(), xplmType_Float, 0,
+                                                  nullptr, nullptr, get_anim_cb, nullptr, nullptr, nullptr,
+                                                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                  refcon, nullptr);
+    }
     find_sim_refs();
 
     g_menu_item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "IceOverlay", nullptr, 1);
@@ -792,17 +900,20 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.1 started. Dir: " + g_plugin_dir);
+    log_msg("v2.3 started. Dir: " + g_plugin_dir);
     return 1;
 }
 
 PLUGIN_API void XPluginStop(void) {
+    for (XPLMDataRef& r : g_dref_anim) { if (r) XPLMUnregisterDataAccessor(r); r = nullptr; }
     if (g_fl_id) { XPLMDestroyFlightLoop(g_fl_id); g_fl_id = nullptr; }
     iceui::window_destroy();
     destroy_instances();
     if (g_menu_id) { XPLMDestroyMenu(g_menu_id); g_menu_id = nullptr; }
     if (g_menu_item >= 0) { XPLMRemoveMenuItem(XPLMFindPluginsMenu(), g_menu_item); g_menu_item = -1; }
-    for (XPLMDataRef* r : {&g_dref_ice_level, &g_dref_ground_frost, &g_dref_glass_ice, &g_dref_stage}) {
+    for (XPLMDataRef& r : g_dref_res) { if (r) XPLMUnregisterDataAccessor(r); r = nullptr; }
+    for (XPLMDataRef* r : {&g_dref_ice_level, &g_dref_wings_level, &g_dref_engines_level,
+                           &g_dref_unheated_level, &g_dref_ground_frost, &g_dref_glass_ice, &g_dref_stage}) {
         if (*r) XPLMUnregisterDataAccessor(*r);
         *r = nullptr;
     }

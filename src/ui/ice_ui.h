@@ -46,12 +46,14 @@ struct Model {
     // ---- read-only for the UI -----------------------------------------------------------
     float live[kZones] = {0.f, 0.f, 0.f};         // current animated level (0..1)
     WeatherView wx;
-    std::string version = "2.2.1";
+    std::string version = "2.3";
     std::string aircraft_id;
     std::string profile_text;                     // e.g. "b738.ini" or "auto defaults"
     float cg_y_m = 0.f, cg_z_m = 0.f;
     float nudge_y_m = 0.f, nudge_z_m = 0.f;
     size_t tris[kZones] = {0, 0, 0};
+    size_t wings_tris = 0, engines_tris = 0, unheated_tris = 0;
+    size_t anim_dref_count = 0;
     int   hidden_objs = 0;
     int   excluded_objs = 0;
     int   stage_count = 16;

@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <map>
+#include <cctype>
 #include <numeric>
 #include <cstdio>
 #include <set>
@@ -25,8 +27,9 @@ struct Vertex {
 };
 
 struct Tri {
-    Vertex v[3];
+    Vertex v[3];          // rest pose (all animation datarefs = 0), aircraft frame
     float area = 0.0f;
+    int anim = 0;         // index into AnimTable::chains, 0 = does not move
 };
 
 Vec3 add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -61,6 +64,102 @@ void add_check(std::vector<DrefCheck>* list, const DrefCheck& c) {
     list->push_back(c);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Animations. A chain is the list of ANIM_trans / ANIM_rotate operations around a piece of
+// geometry, outermost first, already converted from the object's frame to the aircraft frame.
+// ---------------------------------------------------------------------------------------------
+struct AnimKey { float v = 0.0f; Vec3 t{}; float a = 0.0f; };
+struct AnimOp {
+    bool rotate = false;
+    Vec3 axis{0.0f, 1.0f, 0.0f};
+    std::vector<AnimKey> keys;
+    int   dref = -1;            // -1: constant
+    float loop = 0.0f;
+};
+
+struct Xform {                  // rigid transform
+    Vec3 cx{1, 0, 0}, cy{0, 1, 0}, cz{0, 0, 1}, t{};
+    Vec3 dir(const Vec3& v) const { return add(add(mul(cx, v.x), mul(cy, v.y)), mul(cz, v.z)); }
+    Vec3 point(const Vec3& v) const { return add(dir(v), t); }
+    Vec3 undo_dir(const Vec3& v) const { return {dot(v, cx), dot(v, cy), dot(v, cz)}; }
+    Vec3 undo_point(const Vec3& v) const { return undo_dir(sub(v, t)); }
+};
+
+struct AnimChain {
+    std::vector<AnimOp> ops;
+    Xform rest;                 // unposed -> rest pose
+};
+
+struct AnimTable {
+    std::vector<AnimChain> chains{AnimChain{}};
+    std::vector<std::string> drefs;
+    std::unordered_map<std::string, int> lookup;
+
+    int dref_index(const std::string& name) {
+        for (size_t i = 0; i < drefs.size(); ++i)
+            if (drefs[i] == name) return static_cast<int>(i);
+        if (drefs.size() >= static_cast<size_t>(kMaxAnimDrefs)) return -1;
+        drefs.push_back(name);
+        return static_cast<int>(drefs.size()) - 1;
+    }
+};
+
+Vec3 rotate_axis(const Vec3& v, const Vec3& axis, float deg) {
+    const float r = deg * 3.14159265358979f / 180.0f;
+    const float c = std::cos(r), sn = std::sin(r);
+    return add(add(mul(v, c), mul(cross(axis, v), sn)), mul(axis, dot(axis, v) * (1.0f - c)));
+}
+
+// Linear interpolation (and extrapolation) between keyframes.
+AnimKey sample(const std::vector<AnimKey>& k, float v) {
+    if (k.empty()) return {};
+    if (k.size() == 1) return k.front();
+    size_t i = 0;
+    while (i + 2 < k.size() && v > k[i + 1].v) ++i;
+    const float d = k[i + 1].v - k[i].v;
+    if (std::fabs(d) < 1e-9f) return k[i];
+    const float f = (v - k[i].v) / d;
+    AnimKey o;
+    o.v = v;
+    o.t = add(k[i].t, mul(sub(k[i + 1].t, k[i].t), f));
+    o.a = k[i].a + (k[i + 1].a - k[i].a) * f;
+    return o;
+}
+
+Xform rest_transform(const std::vector<AnimOp>& ops) {
+    auto apply = [&](Vec3 p, bool is_point) {
+        for (size_t i = ops.size(); i-- > 0;) {
+            const AnimOp& op = ops[i];
+            const AnimKey k = sample(op.keys, 0.0f);
+            if (op.rotate) p = rotate_axis(p, op.axis, k.a);
+            else if (is_point) p = add(p, k.t);
+        }
+        return p;
+    };
+    Xform x;
+    x.t = apply({0, 0, 0}, true);
+    x.cx = apply({1, 0, 0}, false);
+    x.cy = apply({0, 1, 0}, false);
+    x.cz = apply({0, 0, 1}, false);
+    return x;
+}
+
+// Spinning or cockpit-like things never carry visible ice.
+bool is_spinner(const AnimOp& op, const std::string& dref) {
+    if (op.dref < 0) return false;
+    static const char* words[] = {"fan", "prop", "tire", "wheel", "gear", "wiper", "yoke", "rotation_angle"};
+    std::string low = dref;
+    for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    for (const char* w : words)
+        if (low.find(w) != std::string::npos) return true;
+    if (op.rotate && !op.keys.empty()) {
+        float lo = op.keys.front().a, hi = lo;
+        for (const auto& k : op.keys) { lo = (std::min)(lo, k.a); hi = (std::max)(hi, k.a); }
+        if (hi - lo >= 300.0f) return true;
+    }
+    return false;
+}
+
 bool parse_obj8_file(const AttachedObj& att,
                      const Vec3& cg_offset_m,
                      bool skip_animated_sub,
@@ -68,7 +167,8 @@ bool parse_obj8_file(const AttachedObj& att,
                      std::vector<Tri>& out_tris,
                      std::set<std::string>* out_anim_drefs = nullptr,
                      size_t* out_added_tris = nullptr,
-                     std::vector<DrefCheck>* out_checks = nullptr) {
+                     std::vector<DrefCheck>* out_checks = nullptr,
+                     AnimTable* anims = nullptr) {
     std::ifstream in(att.abs_path);
     if (!in.is_open()) return false;
     in.imbue(std::locale::classic());
@@ -78,8 +178,66 @@ bool parse_obj8_file(const AttachedObj& att,
     verts.reserve(4096);
     indices.reserve(12288);
 
-    struct AnimFrame { bool has_motion = false; bool is_hidden = false; };
+    struct AnimFrame { bool has_motion = false; bool is_hidden = false; size_t ops = 0; bool spins = false; };
     std::vector<AnimFrame> anim_stack;
+    std::vector<AnimOp> ops;          // operations in effect, aircraft frame
+    AnimOp pending;                   // ANIM_*_begin ... ANIM_*_end
+    std::string pending_dref;
+    int spin_depth = 0;
+    int cur_anim = 0;
+    bool anim_dirty = false;
+    const Vec3 pivot = sub({att.tx, att.ty, att.tz}, cg_offset_m);
+    auto turn = [&](const Vec3& v) { return rotate_xyz_deg(v, att.phi_deg, att.the_deg, att.psi_deg); };
+    auto constant_shift = [](const Vec3& t) {
+        AnimOp o;
+        o.keys.push_back({0.0f, t, 0.0f});
+        return o;
+    };
+    auto push_op = [&](AnimOp op, const std::string& dref) {
+        bool varies = false;
+        for (const auto& k : op.keys) {
+            const Vec3 d = sub(k.t, op.keys.front().t);
+            if (std::fabs(k.a - op.keys.front().a) > 1e-4f || dot(d, d) > 1e-10f) varies = true;
+        }
+        if (varies && !dref.empty() && dref != "none" && anims) {
+            op.dref = 0;                                  // provisional: "it moves"
+            const bool spins = is_spinner(op, dref);      // spinners get no dataref slot
+            op.dref = spins ? -1 : anims->dref_index(dref);
+            if (op.dref < 0 && !anim_stack.empty() && !anim_stack.back().spins) {
+                anim_stack.back().spins = true;
+                ++spin_depth;
+            }
+        } else if (op.keys.size() > 1) {
+            op.keys = {sample(op.keys, 0.0f)};
+        }
+        if (op.rotate) {   // rotate about the object's own origin, seen from the aircraft frame
+            ops.push_back(constant_shift(pivot));
+            ops.push_back(op);
+            ops.push_back(constant_shift(mul(pivot, -1.0f)));
+        } else {
+            ops.push_back(op);
+        }
+        anim_dirty = true;
+    };
+    auto current_chain = [&]() -> int {
+        if (!anim_dirty) return cur_anim;
+        anim_dirty = false;
+        cur_anim = 0;
+        bool moving = false;
+        for (const auto& o : ops) moving = moving || o.dref >= 0;
+        if (!moving || !anims) return cur_anim;
+        std::ostringstream key;
+        key.imbue(std::locale::classic());
+        for (const auto& o : ops) {
+            key << o.rotate << ' ' << o.dref << ' ' << o.loop << ' ' << o.axis.x << ' ' << o.axis.y << ' ' << o.axis.z;
+            for (const auto& k : o.keys) key << ' ' << k.v << ' ' << k.t.x << ' ' << k.t.y << ' ' << k.t.z << ' ' << k.a;
+            key << ';';
+        }
+        auto ins = anims->lookup.emplace(key.str(), static_cast<int>(anims->chains.size()));
+        if (ins.second) anims->chains.push_back({ops, rest_transform(ops)});
+        cur_anim = ins.first->second;
+        return cur_anim;
+    };
     int motion_depth = 0;
     int hidden_depth = 0;
     // ATTR_LOD near far: keep only lod_near == 0 to avoid duplicate / coplanar shells.
@@ -126,11 +284,16 @@ bool parse_obj8_file(const AttachedObj& att,
                 else break;
             }
         } else if (cmd == "ANIM_begin") {
-            anim_stack.push_back({false, false});
+            anim_stack.push_back({false, false, ops.size(), false});
         } else if (cmd == "ANIM_end") {
             if (!anim_stack.empty()) {
                 if (anim_stack.back().has_motion) --motion_depth;
                 if (anim_stack.back().is_hidden)  --hidden_depth;
+                if (anim_stack.back().spins)      --spin_depth;
+                if (ops.size() > anim_stack.back().ops) {
+                    ops.resize(anim_stack.back().ops);
+                    anim_dirty = true;
+                }
                 anim_stack.pop_back();
             }
         } else if (cmd == "ANIM_hide" || cmd == "ANIM_show") {
@@ -154,30 +317,73 @@ bool parse_obj8_file(const AttachedObj& att,
             }
         } else if (cmd == "ANIM_rotate" || cmd == "ANIM_rotate_begin" ||
                    cmd == "ANIM_trans"  || cmd == "ANIM_trans_begin") {
-            std::string tok, last_tok;
-            while (iss >> tok) last_tok = tok;
-            if (out_anim_drefs && last_tok.find('/') != std::string::npos) {
-                out_anim_drefs->insert(last_tok);
+            std::string dname;
+            if (cmd == "ANIM_trans") {
+                Vec3 t1, t2;
+                float v1 = 0.0f, v2 = 0.0f;
+                if (iss >> t1.x >> t1.y >> t1.z >> t2.x >> t2.y >> t2.z) {
+                    iss >> v1 >> v2 >> dname;
+                    AnimOp o;
+                    o.keys = {{v1, turn(t1), 0.0f}, {v2, turn(t2), 0.0f}};
+                    push_op(o, dname);
+                }
+            } else if (cmd == "ANIM_rotate") {
+                Vec3 axis;
+                float r1 = 0.0f, r2 = 0.0f, v1 = 0.0f, v2 = 0.0f;
+                if (iss >> axis.x >> axis.y >> axis.z >> r1 >> r2) {
+                    iss >> v1 >> v2 >> dname;
+                    AnimOp o;
+                    o.rotate = true;
+                    o.axis = turn(normalize(axis));
+                    o.keys = {{v1, {}, r1}, {v2, {}, r2}};
+                    push_op(o, dname);
+                }
+            } else {
+                pending = AnimOp{};
+                pending.rotate = (cmd == "ANIM_rotate_begin");
+                if (pending.rotate) {
+                    Vec3 axis;
+                    iss >> axis.x >> axis.y >> axis.z;
+                    pending.axis = turn(normalize(axis));
+                }
+                pending_dref.clear();
+                iss >> pending_dref;
+                dname = pending_dref;
             }
-            std::string lower_d = last_tok;
-            std::transform(lower_d.begin(), lower_d.end(), lower_d.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            // Keep wing flex so swept wings do not lose ice during flight deflection
-            const bool is_wing_flex = (lower_d.find("wing_flex") != std::string::npos ||
-                                       lower_d.find("wingflex") != std::string::npos ||
-                                       lower_d.find("wing_tip_deflection") != std::string::npos ||
-                                       lower_d.find("wingdef") != std::string::npos);
-            if (!is_wing_flex && !anim_stack.empty() && !anim_stack.back().has_motion) {
+            if (out_anim_drefs && dname.find('/') != std::string::npos) out_anim_drefs->insert(dname);
+            if (!anim_stack.empty() && !anim_stack.back().has_motion) {
                 anim_stack.back().has_motion = true;
                 ++motion_depth;
             }
+        } else if (cmd == "ANIM_trans_key") {
+            AnimKey k;
+            Vec3 t;
+            if (iss >> k.v >> t.x >> t.y >> t.z) { k.t = turn(t); pending.keys.push_back(k); }
+        } else if (cmd == "ANIM_rotate_key") {
+            AnimKey k;
+            if (iss >> k.v >> k.a) pending.keys.push_back(k);
+        } else if (cmd == "ANIM_keyframe_loop") {
+            iss >> pending.loop;
+        } else if (cmd == "ANIM_trans_end" || cmd == "ANIM_rotate_end") {
+            if (!pending.keys.empty()) push_op(pending, pending_dref);
+            pending = AnimOp{};
         } else if (cmd == "TRIS") {
             if (in_secondary_lod || hidden_depth > 0) continue;
-            if (skip_animated_sub && motion_depth > 0) continue;
+            if (!anims && skip_animated_sub && motion_depth > 0) continue;
+            if (spin_depth > 0) continue;
+            // constant offsets are applied always; real motion becomes an animation chain
+            const int chain = anims ? current_chain() : 0;
+            Xform shift;
+            if (anims && chain == 0) shift = rest_transform(ops);
+            else if (chain > 0) shift = anims->chains[static_cast<size_t>(chain)].rest;
             int offset = 0, count = 0;
             if (!(iss >> offset >> count)) continue;
             if (offset < 0 || count < 3) continue;
-            int end = (std::min)(offset + count, static_cast<int>(indices.size()));
+            const size_t total_idx = indices.size();
+            const size_t off_s = static_cast<size_t>(offset);
+            if (off_s >= total_idx) continue;
+            const size_t end_s = (std::min)(off_s + static_cast<size_t>(count), total_idx);
+            int end = static_cast<int>(end_s);
             for (int i = offset; i + 2 < end; i += 3) {
                 int i0 = indices[i];
                 int i1 = indices[i + 1];
@@ -192,6 +398,10 @@ bool parse_obj8_file(const AttachedObj& att,
                 t.v[0] = verts[i0];
                 t.v[1] = verts[i1];
                 t.v[2] = verts[i2];
+                if (anims) {
+                    for (Vertex& v : t.v) { v.p = shift.point(v.p); v.n = shift.dir(v.n); }
+                    t.anim = chain;
+                }
                 t.area = tri_area(t.v[0].p, t.v[1].p, t.v[2].p);
                 out_tris.push_back(t);
                 if (out_added_tris) ++(*out_added_tris);
@@ -316,6 +526,8 @@ MeshField build_mesh_field(const std::vector<Tri>& tris, int smooth_iters) {
     return mf;
 }
 
+// Where does in-flight rime collect? Sharp lifting edges (wing, tail, inlet lip) accept a swept
+// leading edge; blunt bodies (nose) only the small cap that faces almost straight ahead.
 struct AircraftBounds {
     float xmin = 0.0f, xmax = 0.0f;
     float ymin = 0.0f, ymax = 0.0f;
@@ -325,10 +537,6 @@ struct AircraftBounds {
     float y_mid = 0.0f;
 };
 
-// Where does in-flight rime collect?
-// - Sharp lifting edges (wing, tail, inlet lip): broad swept leading-edge band.
-// - Blunt bodies (nose cone): aerodynamic cap reaching well back toward the windshields.
-// - Vertical tail fin sides: elevated aft fin flanks collect rime wrapping aft from the LE.
 float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBounds& b, const BuildConfig& cfg) {
     const float wz = std::clamp(-n.z, 0.0f, 1.0f);
     const float shift = cfg.windward_keep_min - 0.22f;
@@ -338,7 +546,7 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
     const float u_blunt = 0.95f * smoothstep(0.55f + 0.35f * shift, 0.94f, wz);
     float u = u_blunt + (u_sharp - u_blunt) * sharp;
 
-    // Nose cone extension: let ice flow smoothly aft along the forward nose cap only.
+    // Nose cone extension: flow smoothly aft toward windshields
     const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
     if (z_rel < 0.14f && wz > 0.28f) {
         const float nose_env = smoothstep(0.14f, 0.02f, z_rel);
@@ -346,7 +554,7 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
         u = (std::max)(u, u_nose);
     }
 
-    // Vertical tail side-wrap: elevated aft fin near aircraft centreline.
+    // Vertical tail fin side-wrap
     const float half_span = (std::max)(b.span_m * 0.5f, 1.0f);
     const bool in_tail_zone = (z_rel > 0.58f) &&
                               (std::fabs(p.x) < 0.10f * half_span) &&
@@ -359,21 +567,17 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
     return std::clamp(u, 0.0f, 1.0f);
 }
 
-// Zone split for separate wing / engine inlet / unheated (nose + tail) contours.
 enum class ExtZone { Wings, Engines, Unheated };
 
-ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b, float est_eng_x_min, float est_eng_x_max, float est_eng_y_max) {
+ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b,
+                           float est_eng_x_min, float est_eng_x_max, float est_eng_y_max) {
     const float ax = std::fabs(p.x);
     const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
-    // Nose cone & forward fuselage stay unheated
     if (z_rel < 0.18f) return ExtZone::Unheated;
-    // Vertical stabilizer fin (near centreline, high, aft) stays unheated
     if (z_rel > 0.58f && ax < 0.07f * b.span_m && p.y > b.y_mid + 0.05f * b.span_m && std::fabs(n.x) > 0.25f)
         return ExtZone::Unheated;
-    // Engine nacelle inlet lips: mid-inboard, lower than wing deck, forward of mid-chord
     if (ax >= est_eng_x_min && ax <= est_eng_x_max && p.y <= est_eng_y_max && z_rel >= 0.22f && z_rel <= 0.62f)
         return ExtZone::Engines;
-    // Remaining outboard/horizontal lifting surfaces -> wings
     if (ax >= 0.09f * b.span_m) return ExtZone::Wings;
     return ExtZone::Unheated;
 }
@@ -435,15 +639,24 @@ std::vector<char> select_coherent_tris(const std::vector<Tri>& tris,
 // ---------------------------------------------------------------------------------------------
 struct OutMesh {
     std::vector<Vertex> verts;
-    std::vector<int>    indices;
+    std::map<int, std::vector<int>> groups;          // animation chain -> triangle indices
+    const AnimTable* anims = nullptr;
+    int cur_anim = 0;                                // chain of the triangles being added
     std::unordered_map<std::string, int> lookup;
 
-    int add_vertex(const Vertex& v) {
-        const int q[8] = {
+    // Takes a rest-pose vertex and stores it in the unposed coordinates the OBJ animates.
+    int add_vertex(Vertex v) {
+        if (anims && cur_anim > 0) {
+            const Xform& x = anims->chains[static_cast<size_t>(cur_anim)].rest;
+            v.p = x.undo_point(v.p);
+            v.n = x.undo_dir(v.n);
+        }
+        const int q[9] = {
             static_cast<int>(std::lround(v.p.x * 2000.0f)), static_cast<int>(std::lround(v.p.y * 2000.0f)),
             static_cast<int>(std::lround(v.p.z * 2000.0f)), static_cast<int>(std::lround(v.n.x * 100.0f)),
             static_cast<int>(std::lround(v.n.y * 100.0f)),  static_cast<int>(std::lround(v.n.z * 100.0f)),
-            static_cast<int>(std::lround(v.s * 2048.0f)),   static_cast<int>(std::lround(v.t * 2048.0f))};
+            static_cast<int>(std::lround(v.s * 2048.0f)),   static_cast<int>(std::lround(v.t * 2048.0f)),
+            cur_anim};
         std::string key(reinterpret_cast<const char*>(q), sizeof(q));
         auto ins = lookup.emplace(std::move(key), static_cast<int>(verts.size()));
         if (ins.second) verts.push_back(v);
@@ -451,10 +664,16 @@ struct OutMesh {
     }
     void add_tri(const Vertex& a, const Vertex& b, const Vertex& c) {
         const int ia = add_vertex(a), ib = add_vertex(b), ic = add_vertex(c);
-        indices.push_back(ia); indices.push_back(ib); indices.push_back(ic);
+        auto& g = groups[cur_anim];
+        g.push_back(ia); g.push_back(ib); g.push_back(ic);
     }
-    size_t tris() const { return indices.size() / 3; }
-    bool empty() const { return indices.empty(); }
+    size_t index_count() const {
+        size_t n = 0;
+        for (const auto& g : groups) n += g.second.size();
+        return n;
+    }
+    size_t tris() const { return index_count() / 3; }
+    bool empty() const { return index_count() == 0; }
 };
 
 // Calls fn(wa, wb, wc) for the three corners of every cell of a uniform barycentric grid.
@@ -541,7 +760,6 @@ Vertex rime_vertex(const SrcTri& s, const Vec3& w, float u, float inv_tile, floa
     const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
     v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
     v.p = add(p, mul(v.n, offset));
-    // Smooth linear projection with no atan2 branch cut or per-triangle axis flip.
     v.s = (p.x * 0.85f + p.y * 0.55f + p.z * 0.25f) * inv_tile;
     v.t = kBandT0 + (kBandT1 - kBandT0) * std::clamp(u, 0.0f, 1.0f);
     return v;
@@ -696,12 +914,13 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                 vmin = (std::min)(vmin, dot(p, av)); vmax = (std::max)(vmax, dot(p, av));
             }
         const float minor = (std::min)(umax - umin, vmax - vmin);
-        // Keep small passenger cabin windows subtle instead of thick uniform white donuts.
         const bool is_small_cabin = (minor < 0.45f) && (centre.z >= cockpit_z);
-        const float frac = is_small_cabin ? 0.22f : 0.34f;
-        const float cap  = is_small_cabin ? 0.065f : (std::max)(cfg.glass_rim_max_m, 0.03f);
-        const float rim = std::clamp(frac * minor, 0.022f, cap);
+        const float frac = is_small_cabin ? 0.15f : 0.22f;
+        const float cap  = is_small_cabin ? 0.045f : (std::max)(cfg.glass_rim_max_m, 0.025f);
+        const float rim = std::clamp(frac * minor, 0.018f, cap);
         const float step = (std::max)(rim / 2.5f, 0.02f);
+        const float inv_du = 1.0f / (std::max)(umax - umin, 0.05f);
+        const float inv_dv = 1.0f / (std::max)(vmax - vmin, 0.05f);
 
         std::set<std::string> seen_tris;
         for (int i : ids) {
@@ -709,6 +928,7 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
             std::uint64_t sorted[3] = {weld_key(t.v[0].p), weld_key(t.v[1].p), weld_key(t.v[2].p)};
             std::sort(sorted, sorted + 3);
             if (!seen_tris.insert(std::string(reinterpret_cast<const char*>(sorted), sizeof(sorted))).second) continue;
+            out.cur_anim = t.anim;
 
             Vec3 p[3], vn[3];
             for (int k = 0; k < 3; ++k) {
@@ -741,7 +961,7 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                     u[k] = std::clamp(1.0f - d / rim, 0.0f, 1.0f);
                     mid = add(mid, mul(q[k], 1.0f / 3.0f));
                 }
-                if ((std::max)({u[0], u[1], u[2]}) <= 0.02f) return;   // clear centre of the window
+                if (cfg.glass_style != 1 && (std::max)({u[0], u[1], u[2]}) <= 0.02f) return;   // clear centre
 
                 const Seg* nearest = &outline.front();
                 float best = 1e30f;
@@ -755,8 +975,14 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                 for (int k = 0; k < 3; ++k) {
                     v[k].n = normalize(lerp3(vn[0], vn[1], vn[2], w[k].x, w[k].y, w[k].z));
                     v[k].p = add(q[k], mul(v[k].n, offset));
-                    v[k].s = dot(q[k], along) / 0.5f;
-                    v[k].t = kBandT0 + (kBandT1 - kBandT0) * u[k];
+                    if (cfg.glass_style == 1) {
+                        // Planar [0..1]x[0..1] projection for radial 4-sided window masks (ice_glass_*.png)
+                        v[k].s = std::clamp((dot(q[k], au) - umin) * inv_du, 0.0f, 1.0f);
+                        v[k].t = std::clamp((dot(q[k], av) - vmin) * inv_dv, 0.0f, 1.0f);
+                    } else {
+                        v[k].s = dot(q[k], along) / 0.5f;
+                        v[k].t = kBandT0 + (kBandT1 - kBandT0) * u[k];
+                    }
                 }
                 out.add_tri(v[0], v[1], v[2]);
                 if (cfg.glass_double_sided) {
@@ -777,15 +1003,61 @@ bool write_stages(const std::string& cache_dir,
                   const OutMesh& mesh,
                   ZoneTex zone,
                   int num_stages,
-                  std::vector<std::string>& out_paths) {
+                  std::vector<std::string>& out_paths,
+                  const std::vector<std::string>* stage_textures = nullptr) {
     out_paths.clear();
     if (mesh.empty()) return false;
+    std::vector<int> indices;
+    for (const auto& g : mesh.groups) indices.insert(indices.end(), g.second.begin(), g.second.end());
+
+    // TRIS section: still geometry first, then one animation block per moving part
+    std::string draw;
+    {
+        std::ostringstream ds;
+        ds.imbue(std::locale::classic());
+        ds << std::fixed << std::setprecision(5);
+        auto vec = [&](const Vec3& v) { ds << v.x << ' ' << v.y << ' ' << v.z; };
+        // Sub-float jitter residual compensation (aircraft body axes).
+        ds << "ANIM_begin\n";
+        ds << "ANIM_trans -1 0 0 1 0 0 -1 1 iceoverlay/res_x\n";
+        ds << "ANIM_trans 0 -1 0 0 1 0 -1 1 iceoverlay/res_y\n";
+        ds << "ANIM_trans 0 0 -1 0 0 1 -1 1 iceoverlay/res_z\n";
+        size_t first = 0;
+        for (const auto& g : mesh.groups) {
+            const bool moving = g.first > 0 && mesh.anims;
+            if (moving) {
+                ds << "ANIM_begin\n";
+                for (const AnimOp& op : mesh.anims->chains[static_cast<size_t>(g.first)].ops) {
+                    if (op.dref < 0) {
+                        const AnimKey k = op.keys.front();
+                        if (op.rotate) { ds << "ANIM_rotate "; vec(op.axis); ds << ' ' << k.a << ' ' << k.a << " 0 0 none\n"; }
+                        else { ds << "ANIM_trans "; vec(k.t); ds << ' '; vec(k.t); ds << " 0 0 none\n"; }
+                        continue;
+                    }
+                    if (op.rotate) { ds << "ANIM_rotate_begin "; vec(op.axis); ds << ' ' << anim_proxy_name(op.dref) << '\n'; }
+                    else ds << "ANIM_trans_begin " << anim_proxy_name(op.dref) << '\n';
+                    for (const AnimKey& k : op.keys) {
+                        if (op.rotate) ds << "ANIM_rotate_key " << k.v << ' ' << k.a << '\n';
+                        else { ds << "ANIM_trans_key " << k.v << ' '; vec(k.t); ds << '\n'; }
+                    }
+                    if (op.loop != 0.0f) ds << "ANIM_keyframe_loop " << op.loop << '\n';
+                    ds << (op.rotate ? "ANIM_rotate_end\n" : "ANIM_trans_end\n");
+                }
+            }
+            ds << "TRIS " << first << ' ' << g.second.size() << '\n';
+            if (moving) ds << "ANIM_end\n";
+            first += g.second.size();
+        }
+        ds << "ANIM_end\n";
+        draw = ds.str();
+    }
+
     std::string geom;
     {
         std::ostringstream gs;
         gs.imbue(std::locale::classic());
         gs << std::fixed << std::setprecision(4);
-        gs << "POINT_COUNTS " << mesh.verts.size() << " 0 0 " << mesh.indices.size() << "\n\n";
+        gs << "POINT_COUNTS " << mesh.verts.size() << " 0 0 " << indices.size() << "\n\n";
         for (const auto& v : mesh.verts) {
             gs << "VT " << v.p.x << ' ' << v.p.y << ' ' << v.p.z << ' '
                << v.n.x << ' ' << v.n.y << ' ' << v.n.z << ' '
@@ -793,31 +1065,33 @@ bool write_stages(const std::string& cache_dir,
         }
         gs << '\n';
         size_t i = 0;
-        while (i + 10 <= mesh.indices.size()) {
+        while (i + 10 <= indices.size()) {
             gs << "IDX10";
-            for (int k = 0; k < 10; ++k) gs << ' ' << mesh.indices[i + k];
+            for (int k = 0; k < 10; ++k) gs << ' ' << indices[i + k];
             gs << '\n';
             i += 10;
         }
-        while (i < mesh.indices.size()) gs << "IDX " << mesh.indices[i++] << '\n';
+        while (i < indices.size()) gs << "IDX " << indices[i++] << '\n';
         geom = gs.str();
     }
-    const int N = std::clamp(num_stages, 1, 32);
+    const int N = stage_textures ? static_cast<int>(stage_textures->size()) : std::clamp(num_stages, 1, 32);
     for (int k = 1; k <= N; ++k) {
         char fname[1024];
-        std::snprintf(fname, sizeof(fname), "%s/%s_%02d.obj", cache_dir.c_str(), base_name.c_str(), k);
+        const char* suffix_fmt = stage_textures ? "%s/%s_c%d.obj" : "%s/%s_%02d.obj";
+        std::snprintf(fname, sizeof(fname), suffix_fmt, cache_dir.c_str(), base_name.c_str(), k);
         std::ofstream out(fname);
         if (!out.is_open()) return false;
         out.imbue(std::locale::classic());
         out << "I\n800\nOBJ\n\n";
-        out << "TEXTURE " << tex_rel_path << "\n";
+        out << "TEXTURE " << (stage_textures ? (*stage_textures)[static_cast<size_t>(k - 1)] : tex_rel_path) << "\n";
         out << "TEXTURE_NORMAL " << nml_rel_path << "\n";
         out << "NORMAL_METALNESS\n";
         out << "GLOBAL_specular 0.20\n";
         out << "GLOBAL_no_shadow\n";
         out << geom;
+        const float cutoff = stage_textures ? 0.150f : stage_cutoff(zone, k, N);
         out << "\nATTR_no_shadow\nATTR_no_blend " << std::fixed << std::setprecision(3)
-            << stage_cutoff(zone, k, N) << "\nTRIS 0 " << mesh.indices.size() << "\n";
+            << cutoff << "\n" << draw;
         if (!out.good()) return false;
         out_paths.emplace_back(fname);
     }
@@ -846,6 +1120,12 @@ void build_ice_probe_mesh(const Vec3& base, OutMesh& out) {
 }
 
 } // namespace
+
+std::string anim_proxy_name(int index) {
+    char b[48];
+    std::snprintf(b, sizeof(b), "iceoverlay/anim/%03d", index);
+    return b;
+}
 
 float stage_cutoff(ZoneTex zone, int k, int count) {
     const int N = (std::max)(count, 1);
@@ -927,6 +1207,8 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         }
     };
 
+    AnimTable anim_table;
+    AnimTable* anims = cfg.animate_moving_parts ? &anim_table : nullptr;
     auto collect = [&](const std::vector<AttachedObj>& list, const char* kind, bool skip_anim,
                        std::vector<Tri>& tris, int& src_count) {
         for (const auto& att : list) {
@@ -942,7 +1224,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                 continue;
             }
             size_t added = 0;
-            if (parse_obj8_file(att, cg, skip_anim, dref_eval, tris, &drefs, &added, &stats.dref_checks)) {
+            if (parse_obj8_file(att, cg, skip_anim, dref_eval, tris, &drefs, &added, &stats.dref_checks, anims)) {
                 ++src_count;
                 log_obj(kind, att, "INCLUDED", added, drefs);
             } else {
@@ -965,37 +1247,46 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     };
 
     if (!ext_tris.empty()) {
-        AircraftBounds bounds;
-        bounds.xmin = bounds.ymin = bounds.zmin = 1e30f;
-        bounds.xmax = bounds.ymax = bounds.zmax = -1e30f;
+        float xmin = 1e30f, xmax = -1e30f, zmin = 1e30f, zmax = -1e30f;
         for (const Tri& t : ext_tris)
             for (const Vertex& v : t.v) {
-                bounds.xmin = (std::min)(bounds.xmin, v.p.x); bounds.xmax = (std::max)(bounds.xmax, v.p.x);
-                bounds.ymin = (std::min)(bounds.ymin, v.p.y); bounds.ymax = (std::max)(bounds.ymax, v.p.y);
-                bounds.zmin = (std::min)(bounds.zmin, v.p.z); bounds.zmax = (std::max)(bounds.zmax, v.p.z);
+                xmin = (std::min)(xmin, v.p.x); xmax = (std::max)(xmax, v.p.x);
+                zmin = (std::min)(zmin, v.p.z); zmax = (std::max)(zmax, v.p.z);
             }
-        bounds.span_m = bounds.xmax - bounds.xmin;
-        bounds.length_m = bounds.zmax - bounds.zmin;
-        bounds.y_mid = 0.5f * (bounds.ymin + bounds.ymax);
-        stats.span_m = bounds.span_m;
-        stats.length_m = bounds.length_m;
+        stats.span_m = xmax - xmin;
+        stats.length_m = zmax - zmin;
 
         const MeshField mf = build_mesh_field(ext_tris, cfg.smooth_iters);
 
-        // Average welded vertex positions for rime_field_at.
-        std::vector<Vec3> wpos(mf.num_weld, {0.0f, 0.0f, 0.0f});
-        std::vector<int>  wcnt(mf.num_weld, 0);
+        // 1) In-flight rime on leading edges, split into wings / engines / unheated (nose+tail)
+        float ymin = 1e30f, ymax = -1e30f;
+        for (const Tri& t : ext_tris)
+            for (const Vertex& v : t.v) {
+                ymin = (std::min)(ymin, v.p.y); ymax = (std::max)(ymax, v.p.y);
+            }
+        AircraftBounds bounds;
+        bounds.xmin = xmin;
+        bounds.xmax = xmax;
+        bounds.span_m = stats.span_m;
+        bounds.length_m = stats.length_m;
+        bounds.y_mid = 0.5f * (ymin + ymax);
+        bounds.zmin = zmin;
+        bounds.zmax = zmax;
+        bounds.ymin = ymin;
+        bounds.ymax = ymax;
+
+        std::vector<Vec3> wpos(mf.num_weld, {0, 0, 0});
+        std::vector<int> wcnt(mf.num_weld, 0);
         for (size_t ti = 0; ti < ext_tris.size(); ++ti) {
             for (int k = 0; k < 3; ++k) {
-                const size_t w = static_cast<size_t>(mf.tri_wid[ti * 3 + static_cast<size_t>(k)]);
-                wpos[w] = add(wpos[w], ext_tris[ti].v[k].p);
-                wcnt[w]++;
+                const int wi = mf.tri_wid[ti * 3 + static_cast<size_t>(k)];
+                wpos[static_cast<size_t>(wi)] = add(wpos[static_cast<size_t>(wi)], ext_tris[ti].v[k].p);
+                wcnt[static_cast<size_t>(wi)]++;
             }
         }
         for (size_t i = 0; i < mf.num_weld; ++i)
             if (wcnt[i] > 0) wpos[i] = mul(wpos[i], 1.0f / static_cast<float>(wcnt[i]));
 
-        // 1) In-flight rime on leading edges, split into wings / engines / unheated.
         std::vector<float> field(mf.num_weld, 0.0f);
         for (size_t i = 0; i < mf.num_weld; ++i)
             field[i] = rime_field_at(wpos[i], mf.avg_n[i], mf.kappa[i], bounds, cfg);
@@ -1006,6 +1297,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         const float eng_y_max = bounds.y_mid - 0.01f * bounds.span_m;
 
         OutMesh rime_wings, rime_engines, rime_unheated;
+        rime_wings.anims = rime_engines.anims = rime_unheated.anims = anims;
         const float inv_tile = 1.0f / (std::max)(cfg.tile_scale_m, 0.2f);
         for (size_t ti = 0; ti < ext_tris.size(); ++ti) {
             if (!keep[ti]) continue;
@@ -1015,6 +1307,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             const ExtZone z = classify_rime_zone(cen, cn, bounds, eng_x_min, eng_x_max, eng_y_max);
             OutMesh* dst = (z == ExtZone::Wings) ? &rime_wings :
                            (z == ExtZone::Engines) ? &rime_engines : &rime_unheated;
+            dst->cur_anim = ext_tris[ti].anim;
             subdivide(band_subdivisions(s, cfg.edge_target_m), [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
@@ -1047,11 +1340,13 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         std::vector<char> gkeep = select_coherent_tris(ext_tris, mf, gfield, cfg.min_island_area_m2,
                                                        stats.pruned_gnd_tris);
         OutMesh core, edge;
+        core.anims = edge.anims = anims;
         const float inv_gnd = 1.0f / (std::max)(cfg.ground_tile_scale_m, 1.0f);
         const float goff = cfg.base_offset_m * 0.85f;
         for (size_t ti = 0; ti < ext_tris.size(); ++ti) {
             if (!gkeep[ti]) continue;
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
+            core.cur_anim = edge.cur_anim = ext_tris[ti].anim;
             float u0[3];
             for (int k = 0; k < 3; ++k) u0[k] = ground_field(s.n[k], cfg);
             const bool flat = (std::min)({u0[0], u0[1], u0[2]}) >= 0.999f;
@@ -1098,41 +1393,21 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                 for (const Vertex& v : t.v) nose = (std::min)(nose, v.p.z);
         const float cockpit_z = nose + (std::max)(5.0f, 0.13f * stats.length_m);
         OutMesh cabin, cockpit;
+        cabin.anims = cockpit.anims = anims;
         build_glass_mesh(glass_tris, winding_sign(ext_tris), cfg, cockpit_z, cabin, cockpit);
         stats.glass_tris = cabin.tris() + cockpit.tris();
         if (cfg.glass_style == 1) {
+            const std::vector<std::string> kClassicTex = {
+                tex + "ice_glass_25.png",
+                tex + "ice_glass_50.png",
+                tex + "ice_glass_75.png",
+                tex + "ice_glass_100.png"
+            };
             auto emit_classic = [&](const OutMesh& m, const char* suffix, std::vector<std::string>& paths) {
                 if (m.empty()) return;
-                static const char* kClassicTex[4] = {
-                    "ice_glass_25.png", "ice_glass_50.png", "ice_glass_75.png", "ice_glass_100.png"
-                };
-                paths.clear();
-                for (int k = 0; k < 4; ++k) {
-                    std::string p = cache_dir + "/" + id + suffix + "_c" + std::to_string(k + 1) + ".obj";
-                    std::ofstream out(p);
-                    if (!out.is_open()) continue;
-                    out << "I\n800\nOBJ\n\nTEXTURE " << (tex + kClassicTex[k])
-                        << "\nTEXTURE_NORMAL " << (tex + "ice_glass_NML.png")
-                        << "\nNORMAL_METALNESS\nATTR_no_shadow\nATTR_no_blend 0.150\n";
-                    out << "POINT_COUNTS " << m.verts.size() << " 0 0 " << m.indices.size() << "\n";
-                    out << std::fixed << std::setprecision(5);
-                    for (const Vertex& v : m.verts)
-                        out << "VT " << v.p.x << " " << v.p.y << " " << v.p.z << " "
-                            << v.n.x << " " << v.n.y << " " << v.n.z << " "
-                            << v.s << " " << v.t << "\n";
-                    size_t i = 0;
-                    for (; i + 10 <= m.indices.size(); i += 10) {
-                        out << "IDX10";
-                        for (size_t j = 0; j < 10; ++j)
-                            out << " " << m.indices[i + j];
-                        out << "\n";
-                    }
-                    for (; i < m.indices.size(); ++i)
-                        out << "IDX " << m.indices[i] << "\n";
-                    out << "TRIS 0 " << m.indices.size() << "\n";
-                    paths.push_back(p);
+                if (write_stages(cache_dir, id + suffix, "", tex + "ice_glass_NML.png", m,
+                                 ZoneTex::Glass, 4, paths, &kClassicTex))
                     stats.ok = true;
-                }
             };
             emit_classic(cabin, "_glass", stats.glass_stage_paths);
             emit_classic(cockpit, "_cockpit", stats.cockpit_stage_paths);
@@ -1140,6 +1415,13 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             emit(cabin, "_glass", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.glass_stage_paths);
             emit(cockpit, "_cockpit", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.cockpit_stage_paths);
         }
+    }
+
+    stats.anim_drefs = anim_table.drefs;
+    if (rep.is_open() && !stats.anim_drefs.empty()) {
+        rep << "\nMoving parts follow " << stats.anim_drefs.size() << " datarefs:";
+        for (const auto& d : stats.anim_drefs) rep << ' ' << d;
+        rep << '\n';
     }
 
     if (cfg.enable_probe) {
@@ -1150,7 +1432,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     }
 
     if (rep.is_open()) {
-        rep << "\nSummary: rime_tris=" << stats.exterior_tris << " (pruned=" << stats.pruned_ext_tris << ")"
+        rep << "\nSummary: rime_tris=" << stats.exterior_tris << " [W=" << stats.wings_tris << " E=" << stats.engines_tris << " U=" << stats.unheated_tris << "] (pruned=" << stats.pruned_ext_tris << ")"
             << " ground_tris=" << stats.ground_frost_tris << " (pruned=" << stats.pruned_gnd_tris << ")"
             << " glass_tris=" << stats.glass_tris << " probe_tris=" << stats.probe_tris
             << " hidden=" << stats.hidden_src_objs << " excluded_profile=" << stats.excluded_src_objs

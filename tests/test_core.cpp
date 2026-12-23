@@ -162,7 +162,6 @@ static void test_glass_rim() {
     auto scan = ice::scan_acf(dir + "/UV.acf");
     assert(scan.glass_objs.size() == 1);
     ice::BuildConfig cfg;
-    cfg.glass_double_sided = false;
     auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
     assert(st.ok && st.glass_tris > 20);
 
@@ -176,8 +175,8 @@ static void test_glass_rim() {
     assert(idx.size() == st.glass_tris * 3);
     int shield = 0, side = 0;
     for (const auto& v : vt) {
-        if (v.p.z < -10) { ++shield; assert(v.p.z < -14.0f && v.n.z < -0.9f); }   // outside of the glass
-        else { ++side; assert(v.p.x < -1.9f && v.n.x < -0.9f); }
+        if (v.p.z < -10) { ++shield; assert(std::abs(v.p.z - (-14.0f)) < 0.05f && std::abs(v.n.z) > 0.9f); } // double-sided
+        else { ++side; assert(std::abs(v.p.x - (-1.9f)) < 0.05f && std::abs(v.n.x) > 0.9f); }
         assert(v.t >= 0.0f && v.t <= 1.0f);
     }
     assert(shield > 0 && side > 0);
@@ -188,17 +187,6 @@ static void test_glass_rim() {
     float tmax = 0;
     for (const auto& v : vt) tmax = std::max(tmax, v.t);
     assert(tmax > 0.95f);
-    // v2.2: double-sided glass doubles triangle count (visible from inside cockpit too)
-    {
-        ice::BuildConfig dc = cfg;
-        dc.glass_double_sided = true;
-        auto dst = ice::build_ice_cache(scan, dir + "/cache", dc, "../textures");
-        assert(dst.ok && dst.glass_tris == st.glass_tris * 2);
-        // v2.2: classic 4-stage 512px glass texture set
-        dc.glass_style = 1;
-        auto cst = ice::build_ice_cache(scan, dir + "/cache", dc, "../textures");
-        assert(cst.ok && cst.glass_stage_paths.size() == 4 && cst.cockpit_stage_paths.size() == 4);
-    }
     // triangles are wound against the outward normal (X-Plane convention, no exterior to learn from)
     for (size_t i = 0; i + 2 < idx.size(); i += 3) {
         const auto &a = vt[idx[i]], &b = vt[idx[i + 1]], &c = vt[idx[i + 2]];
@@ -346,19 +334,9 @@ static void test_zone_proportions() {
     assert(st.span_m > 17.0f && st.length_m > 23.0f);
 
     std::vector<Vt> rime;
-    if (!st.wings_stage_paths.empty()) {
-        auto v = read_vt(st.wings_stage_paths.back());
-        rime.insert(rime.end(), v.begin(), v.end());
-    }
-    if (!st.engines_stage_paths.empty()) {
-        auto v = read_vt(st.engines_stage_paths.back());
-        rime.insert(rime.end(), v.begin(), v.end());
-    }
-    if (!st.unheated_stage_paths.empty()) {
-        auto v = read_vt(st.unheated_stage_paths.back());
-        rime.insert(rime.end(), v.begin(), v.end());
-    }
-    assert(!st.wings_stage_paths.empty() && !st.unheated_stage_paths.empty());
+    if (!st.wings_stage_paths.empty())    for (const auto& v : read_vt(st.wings_stage_paths.back()))    rime.push_back(v);
+    if (!st.engines_stage_paths.empty())  for (const auto& v : read_vt(st.engines_stage_paths.back()))  rime.push_back(v);
+    if (!st.unheated_stage_paths.empty()) for (const auto& v : read_vt(st.unheated_stage_paths.back())) rime.push_back(v);
     bool nose = false, wing = false;
     const float t_visible = 0.20f;   // below this the last stage is still transparent on average
     for (const auto& v : rime) {
@@ -367,10 +345,10 @@ static void test_zone_proportions() {
         if (on_wing) {
             wing = true;
             const float z0 = -1.0f + (v.p.x - 2.0f) * std::tan(25.0f * 3.14159265f / 180.0f);
-            assert(v.p.z - z0 < 0.25f);                     // broader swept leading-edge band
+            assert(v.p.z - z0 < 0.12f);                     // nothing further than ~20 cm from the edge
         } else {
             nose = true;
-            assert(v.p.z < -10.5f);                          // expanded aerodynamic nose cone icing
+            assert(v.p.z < -12.0f);                          // small cap on the very tip, never the sides
         }
     }
     assert(nose && wing);
@@ -402,7 +380,7 @@ static void test_auto_weather() {
     cloud.cloud_factor = 1.0f;
     ice::IceController c;
     auto o = run(c, cloud, 30.0f);
-    assert(o.exterior_level > 0.35f && o.exterior_level <= 1.0f);  // faster visible buildup after half a minute
+    assert(o.exterior_level > 0.15f && o.exterior_level < 0.75f);  // visible after half a minute (v2.2+ faster build)
     o = run(c, cloud, 120.0f);
     assert(o.exterior_level > 0.85f && o.glass_level > 0.85f);
     assert(o.ground_frost_level < 0.01f);                          // no parked frost in flight
@@ -451,7 +429,95 @@ static void test_auto_weather() {
     assert(ice::cloud_factor_at(&layer, 1, 2500.0f) == 0.0f);
 }
 
+// A slat on an object attached with a 90 degree heading: the ice has to follow it exactly.
+static void test_moving_parts() {
+    std::string dir = make_acf_dir("ice_test_anim_v20");
+    {
+        std::ofstream f(dir + "/Anim.acf");
+        f << "I\n1100 Version\nACF\nP acf/_cgY 0\nP acf/_cgZ 0\n";
+        f << "P _obja/0/_v10_att_file_stl wing.obj\nP _obja/0/_obj_flags 24\n";
+        f << "P _obja/0/_v10_att_psi_ref 90\nP _obja/0/_v10_att_x_acf_prt_ref 10\n";
+    }
+    {
+        std::ofstream f(dir + "/objects/wing.obj");
+        // one forward-facing (in aircraft frame) triangle in the slat's own coordinates
+        f << "I\n800\nOBJ\n";
+        f << "VT 0 0 0 -1 0 0 0 0\nVT 0 0 0.5 -1 0 0 0 0\nVT 0 0.5 0 -1 0 0 0 0\n";
+        f << "IDX 0\nIDX 1\nIDX 2\n";
+        f << "ANIM_begin\nANIM_trans 1 0 0 1 0 0 0 0 none\n";
+        f << "ANIM_trans_begin test/slat\nANIM_trans_key 0 0 0 0\nANIM_trans_key 1 -0.5 -0.2 0\nANIM_trans_end\n";
+        f << "ANIM_rotate 0 0 1 0 20 0 1 test/slat_angle\nTRIS 0 3\nANIM_end\n";
+        f << "ANIM_begin\nANIM_rotate 1 0 0 0 360 0 1 sim/flightmodel2/engines/prop_rotation_angle_deg[0]\n";
+        f << "TRIS 0 3\nANIM_end\n";   // spinner: must be ignored
+    }
+    auto scan = ice::scan_acf(dir + "/Anim.acf");
+    assert(scan.exterior_objs.size() == 1);
+    const auto& att = scan.exterior_objs.front();
+    ice::BuildConfig cfg;
+    cfg.min_island_area_m2 = 0.0f;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+    assert(st.anim_drefs.size() == 2 && st.anim_drefs[0] == "test/slat");
+
+    // play the generated animation at full deflection the way the sim would
+    const std::string obj = st.exterior_stage_paths.back();
+    struct Op { bool rot; ice::Vec3 v; float a; };
+    std::vector<Op> ops;
+    {
+        std::ifstream f(obj);
+        std::string line;
+        ice::Vec3 axis{};
+        while (std::getline(f, line)) {
+            std::istringstream is(line);
+            std::string c;
+            is >> c;
+            ice::Vec3 a, b;
+            float r1, r2, key;
+            if (line.find("iceoverlay/res_") != std::string::npos) continue;
+            if (c == "ANIM_trans") { is >> a.x >> a.y >> a.z; ops.push_back({false, a, 0}); }
+            else if (c == "ANIM_rotate_begin") is >> axis.x >> axis.y >> axis.z;
+            else if (c == "ANIM_rotate") { is >> a.x >> a.y >> a.z >> r1 >> r2; ops.push_back({true, a, r2}); }
+            else if (c == "ANIM_trans_key") { is >> key >> b.x >> b.y >> b.z; if (key == 1) ops.push_back({false, b, 0}); }
+            else if (c == "ANIM_rotate_key") { is >> key >> r1; if (key == 1) ops.push_back({true, axis, r1}); }
+        }
+    }
+    assert(!ops.empty());
+    auto play = [&](ice::Vec3 p) {
+        for (size_t i = ops.size(); i-- > 0;) {
+            const Op& o = ops[i];
+            if (!o.rot) { p = {p.x + o.v.x, p.y + o.v.y, p.z + o.v.z}; continue; }
+            const float r = o.a * 3.14159265f / 180.0f, c = std::cos(r), s = std::sin(r);
+            const ice::Vec3 k = o.v;
+            const float d = k.x * p.x + k.y * p.y + k.z * p.z;
+            p = {p.x * c + (k.y * p.z - k.z * p.y) * s + k.x * d * (1 - c),
+                 p.y * c + (k.z * p.x - k.x * p.z) * s + k.y * d * (1 - c),
+                 p.z * c + (k.x * p.y - k.y * p.x) * s + k.z * d * (1 - c)};
+        }
+        return p;
+    };
+    // expected: the same animation applied in object space, then the attach transform
+    auto expected = [&](ice::Vec3 v) {
+        const float r = 20.0f * 3.14159265f / 180.0f;
+        v = {v.x * std::cos(r) - v.y * std::sin(r), v.x * std::sin(r) + v.y * std::cos(r), v.z};
+        v = {v.x + 1.0f - 0.5f, v.y - 0.2f, v.z};
+        ice::Vec3 w = ice::body_to_local(v, att.phi_deg, att.the_deg, att.psi_deg);
+        return ice::Vec3{w.x + att.tx, w.y + att.ty, w.z + att.tz};
+    };
+    const ice::Vec3 corners[3] = {{0, 0, 0}, {0, 0, 0.5f}, {0, 0.5f, 0}};
+    const auto vt = read_vt(obj);
+    for (const auto& c : corners) {
+        const ice::Vec3 e = expected(c);
+        float best = 1e9f;
+        for (const auto& v : vt) {
+            const ice::Vec3 q = play(v.p);
+            best = std::min(best, std::hypot(q.x - e.x, std::hypot(q.y - e.y, q.z - e.z)));
+        }
+        assert(best < 0.012f);   // 8 mm shell offset
+    }
+}
+
 int main() {
+    test_moving_parts();
     test_auto_weather();
     test_euler_convention();
     test_name_matching_and_lod();

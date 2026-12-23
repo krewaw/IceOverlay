@@ -41,11 +41,12 @@ struct BuildConfig {
     float min_island_area_m2  = 0.18f;   // prune tiny disconnected floating patches
     int   smooth_iters        = 3;       // normal-field smoothing (curvature uses at most 1)
     float edge_target_m       = 0.12f;   // subdivision size for the leading-edge / frost-edge bands
-    float glass_rim_max_m     = 0.14f;   // widest frost rim measured from the window frame
-    bool  skip_animated_sub   = true;    // skip moving flaps/gears/fans
+    float glass_rim_max_m     = 0.075f;  // widest frost rim from the window frame (~50% max feel)
+    bool  animate_moving_parts = true;   // flaps, slats, doors ... carry their ice along
+    bool  skip_animated_sub   = true;    // only if animate_moving_parts is off: drop moving geometry
     bool  enable_glass_ice    = true;
-    bool  glass_double_sided  = true;    // true keeps frost visible from inside the cockpit too
-    int   glass_style         = 0;       // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px
+    bool  glass_double_sided  = true;    // show window frost from inside the cockpit too
+    int   glass_style         = 0;       // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px (planar)
     int   stage_count         = kIceStages;
     bool  enable_probe        = false;
     Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};
@@ -53,7 +54,7 @@ struct BuildConfig {
 
 struct BuildStats {
     bool ok = false;
-    std::vector<std::string> exterior_stage_paths;     // aggregate / legacy (rime.png)
+    std::vector<std::string> exterior_stage_paths;     // aggregate / fallback (rime.png)
     std::vector<std::string> wings_stage_paths;        // wings + horizontal tail (rime.png)
     std::vector<std::string> engines_stage_paths;      // engine inlet lips (rime.png)
     std::vector<std::string> unheated_stage_paths;     // nose + vertical tail + unheated (rime.png)
@@ -79,8 +80,14 @@ struct BuildStats {
     float  span_m            = 0.0f;  // bounding box of the parsed exterior (0 if none)
     float  length_m          = 0.0f;
     std::vector<DrefCheck> dref_checks;
+    // Aircraft datarefs that move iced parts. Entry i is referenced in the OBJ files as
+    // anim_proxy_name(i); the plugin has to feed the live value through the instance.
+    std::vector<std::string> anim_drefs;
     std::string error;
 };
+
+constexpr int kMaxAnimDrefs = 200;
+std::string anim_proxy_name(int index);   // "iceoverlay/anim/000" ...
 
 // Alpha-test cutoff used by stage k (1..count) of a zone.
 enum class ZoneTex { Rime, Frost, Glass };

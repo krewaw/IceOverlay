@@ -111,6 +111,10 @@ void tab_effects(Model& m, Commands& c) {
         ImGui::SameLine();
     }
     if (ImGui::Button("100%", size)) c.all_full = true;
+    if (!m.manual && m.wx.window_heat) {
+        ImGui::Spacing();
+        ImGui::TextColored(kMuted, "Window heat is ON: cockpit windshields are cleared in Auto mode.");
+    }
 }
 
 void row(const char* label, const char* value, const ImVec4& col = kText) {
@@ -164,9 +168,13 @@ void tab_aircraft(Model& m, Commands& c) {
         row("Aircraft", m.aircraft_id.empty() ? "not loaded" : m.aircraft_id.c_str());
         row("Profile", m.profile_text.c_str());
         std::snprintf(b, sizeof(b), "Y %.2f m,  Z %.2f m", m.cg_y_m, m.cg_z_m); row("Centre of gravity", b);
-        std::snprintf(b, sizeof(b), "%zu", m.tris[0]);  row("Leading edge triangles", b);
+        std::snprintf(b, sizeof(b), "%zu  (W %zu / E %zu / N+T %zu)",
+                      m.tris[0], m.wings_tris, m.engines_tris, m.unheated_tris);
+        row("Leading edge triangles", b);
         std::snprintf(b, sizeof(b), "%zu", m.tris[1]);  row("Ground frost triangles", b);
         std::snprintf(b, sizeof(b), "%zu", m.tris[2]);  row("Window frost triangles", b);
+        std::snprintf(b, sizeof(b), "%zu", m.anim_dref_count);
+        row("Moving-part datarefs", b);
         std::snprintf(b, sizeof(b), "%d hidden by the aircraft, %d excluded by profile", m.hidden_objs, m.excluded_objs);
         row("Skipped objects", b);
         ImGui::EndTable();
