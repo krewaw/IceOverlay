@@ -29,24 +29,27 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          python3 -c "
+          import re, sys
+          tag = sys.argv[1]
+          ver = tag.lstrip('v')
+          with open('CHANGELOG.md', 'r', encoding='utf-8') as f:
+              text = f.read()
+          m = re.search(rf'^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)', text, re.M | re.S)
+          notes = m.group(1).strip() if m else f'IceOverlay {tag} (see CHANGELOG.md for details).'
+          with open('release_notes.md', 'w', encoding='utf-8') as out:
+              out.write(f'## IceOverlay {tag}\n\n{notes}\n')
+          " "$TAG"
       - name: Ensure GitHub Pre-release exists
         run: |
           TAG="${GITHUB_REF_NAME}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "IceOverlay $TAG" --generate-notes --prerelease --draft=false
+            gh release create "$TAG" --title "IceOverlay $TAG" --notes-file release_notes.md --prerelease --draft=false
           else
-            python3 - "$TAG" << 'PYEOF'
-import re, sys
-tag = sys.argv[1]
-ver = tag.lstrip('v')
-with open('CHANGELOG.md', 'r', encoding='utf-8') as f:
-    text = f.read()
-m = re.search(rf'^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)', text, re.M | re.S)
-notes = m.group(1).strip() if m else f'IceOverlay {tag} (see CHANGELOG.md for details).'
-with open('release_notes.md', 'w', encoding='utf-8') as out:
-    out.write(f'## IceOverlay {tag}\n\n{notes}\n')
-PYEOF
-          gh release edit "$TAG" --notes-file release_notes.md --draft=false --prerelease
+            gh release edit "$TAG" --notes-file release_notes.md --draft=false --prerelease
           fi
 
   build-plugin:
