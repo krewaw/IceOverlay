@@ -1,4 +1,4 @@
-IceOverlay Per-Aircraft Profiles (v2.2)
+IceOverlay Per-Aircraft Profiles (v2.0)
 ========================================
 
 Profiles are lightweight INI diffs layered ON TOP of automatic scanning:

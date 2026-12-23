@@ -7,6 +7,7 @@ xpsdk.zip
 xpsdk_raw/
 dist/
 64/
+*.xpl
 cache/*.obj
 *.pyc
 __pycache__/
