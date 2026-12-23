@@ -101,4 +101,13 @@ jobs:
           gh release delete-asset "$TAG" win.xpl --yes || true
           gh release delete-asset "$TAG" lin.xpl --yes || true
           gh release edit "$TAG" --draft=false
-          gh release edit "$TAG" --latest
+
+          # Development tags (for example v2.1-dev) must remain prereleases.
+          # GitHub does not allow a draft or prerelease to be marked as Latest.
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --prerelease
+            echo "Published $TAG as a prerelease; skipping the Latest flag."
+          else
+            gh release edit "$TAG" --prerelease=false
+            gh release edit "$TAG" --latest
+          fi
