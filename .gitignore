@@ -1,4 +1,8 @@
 build/
+build_tests/
+sdk_dl/
+downloaded_bins/
+pkg/
 xpsdk.zip
 xpsdk_raw/
 dist/
