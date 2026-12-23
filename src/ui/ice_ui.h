@@ -27,6 +27,9 @@ struct WeatherView {
     bool  wing_anti_ice = false;
     bool  inlet_anti_ice = false;
     bool  window_heat = false;
+    float wings_level = 0.0f;
+    float engines_level = 0.0f;
+    float unheated_level = 0.0f;
     std::string condition;          // short human readable summary, e.g. "Icing: in cloud, TAT -4 C"
 };
 
@@ -37,11 +40,13 @@ struct Model {
     bool  zone_enabled[kZones] = {true, true, true};
     int   nudge_step_idx = 1;                     // index into nudge_steps_m
     float ui_scale = 1.0f;                        // 0.75 .. 2.0
+    int   glass_style = 0;                        // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px
+    bool  glass_double_sided = true;              // show window frost from inside cockpit
 
     // ---- read-only for the UI -----------------------------------------------------------
     float live[kZones] = {0.f, 0.f, 0.f};         // current animated level (0..1)
     WeatherView wx;
-    std::string version = "2.0";
+    std::string version = "2.2";
     std::string aircraft_id;
     std::string profile_text;                     // e.g. "b738.ini" or "auto defaults"
     float cg_y_m = 0.f, cg_z_m = 0.f;

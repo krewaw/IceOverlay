@@ -18,14 +18,14 @@ float ramp(float a, float b, float x) { return clamp01((x - a) / (b - a)); }
 
 // X-Plane's own icing ratios stay tiny (a few percent) even when the crew is told to use
 // anti-ice, so they are expanded: 0.02 -> 0.21, 0.07 -> 0.57, 0.20 -> 0.91.
-float sim_ice_gain(float ice) { return 1.0f - std::exp(-12.0f * (std::max)(ice, 0.0f)); }
+float sim_ice_gain(float ice) { return 1.0f - std::exp(-18.0f * (std::max)(ice, 0.0f)); }
 
 // How readily supercooled water freezes on a surface at temperature `le_c` in air at `oat_c`.
 float freezing_factor(float le_c, float oat_c) {
     if (oat_c > 2.0f) return 0.0f;
-    const float warm = ramp(2.0f, -2.0f, le_c);                 // ram heating wins above ~0 C
-    const float dry  = 0.2f + 0.8f * ramp(-30.0f, -18.0f, oat_c); // very cold clouds are mostly ice crystals
-    const float none = ramp(-45.0f, -35.0f, oat_c);
+    const float warm = ramp(2.0f, -2.0f, le_c);                    // ram heating wins above ~0 C
+    const float dry  = 0.65f + 0.35f * ramp(-42.0f, -15.0f, oat_c); // keep cold clouds active
+    const float none = ramp(-60.0f, -45.0f, oat_c);
     return warm * dry * none;
 }
 
@@ -69,7 +69,7 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
 
     const float le = in.has_le_temp ? in.le_temp_deg_c : total_air_temp_c(in.oat_deg_c, in.airspeed_ms);
     tat_c_ = le;
-    const float moisture = (std::max)(clamp01(in.cloud_factor), clamp01(in.precip_ratio * 1.5f));
+    const float moisture = (std::max)(clamp01(in.cloud_factor * 1.15f), clamp01(in.precip_ratio * 2.2f));
     drive_ = moisture * freezing_factor(le, in.oat_deg_c);
 
     if (mode == Mode::ManualTest) {
@@ -102,7 +102,7 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
 
     // ---- leading edges (v2.1: separate wings / engines / unheated contours) ----------------
     {
-        const float speed = ramp(20.0f, 140.0f, in.airspeed_ms) * 1.1f;
+        const float speed = 0.25f + 0.95f * ramp(15.0f, 130.0f, in.airspeed_ms);
         const float sim_wing = sim_ice_gain((std::max)(in.frm_ice_left, in.frm_ice_right));
         const float sim_eng  = sim_ice_gain((std::max)(in.inlet_ice_max, (std::max)(in.frm_ice_left, in.frm_ice_right) * 0.85f));
         const float sim_unh  = sim_ice_gain((std::max)({in.frm_ice_left, in.frm_ice_right, in.inlet_ice_max}));
@@ -119,9 +119,9 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
             state = clamp01(state);
         };
 
-        step_contour(wings_,    sim_wing, in.wing_deice_on, 120.0f);
-        step_contour(engines_,  sim_eng,  in.inlet_heat_on, 110.0f);
-        step_contour(unheated_, sim_unh,  false,            105.0f);
+        step_contour(wings_,    sim_wing, in.wing_deice_on, 55.0f);
+        step_contour(engines_,  sim_eng,  in.inlet_heat_on, 50.0f);
+        step_contour(unheated_, sim_unh,  false,            48.0f);
         rime_ = wings_;
     }
 

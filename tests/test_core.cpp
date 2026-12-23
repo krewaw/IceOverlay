@@ -162,6 +162,7 @@ static void test_glass_rim() {
     auto scan = ice::scan_acf(dir + "/UV.acf");
     assert(scan.glass_objs.size() == 1);
     ice::BuildConfig cfg;
+    cfg.glass_double_sided = false;
     auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
     assert(st.ok && st.glass_tris > 20);
 
@@ -187,6 +188,17 @@ static void test_glass_rim() {
     float tmax = 0;
     for (const auto& v : vt) tmax = std::max(tmax, v.t);
     assert(tmax > 0.95f);
+    // v2.2: double-sided glass doubles triangle count (visible from inside cockpit too)
+    {
+        ice::BuildConfig dc = cfg;
+        dc.glass_double_sided = true;
+        auto dst = ice::build_ice_cache(scan, dir + "/cache", dc, "../textures");
+        assert(dst.ok && dst.glass_tris == st.glass_tris * 2);
+        // v2.2: classic 4-stage 512px glass texture set
+        dc.glass_style = 1;
+        auto cst = ice::build_ice_cache(scan, dir + "/cache", dc, "../textures");
+        assert(cst.ok && cst.glass_stage_paths.size() == 4 && cst.cockpit_stage_paths.size() == 4);
+    }
     // triangles are wound against the outward normal (X-Plane convention, no exterior to learn from)
     for (size_t i = 0; i + 2 < idx.size(); i += 3) {
         const auto &a = vt[idx[i]], &b = vt[idx[i + 1]], &c = vt[idx[i + 2]];
@@ -333,7 +345,20 @@ static void test_zone_proportions() {
     assert(st.ok);
     assert(st.span_m > 17.0f && st.length_m > 23.0f);
 
-    const auto rime = read_vt(st.exterior_stage_paths.back());
+    std::vector<Vt> rime;
+    if (!st.wings_stage_paths.empty()) {
+        auto v = read_vt(st.wings_stage_paths.back());
+        rime.insert(rime.end(), v.begin(), v.end());
+    }
+    if (!st.engines_stage_paths.empty()) {
+        auto v = read_vt(st.engines_stage_paths.back());
+        rime.insert(rime.end(), v.begin(), v.end());
+    }
+    if (!st.unheated_stage_paths.empty()) {
+        auto v = read_vt(st.unheated_stage_paths.back());
+        rime.insert(rime.end(), v.begin(), v.end());
+    }
+    assert(!st.wings_stage_paths.empty() && !st.unheated_stage_paths.empty());
     bool nose = false, wing = false;
     const float t_visible = 0.20f;   // below this the last stage is still transparent on average
     for (const auto& v : rime) {
@@ -342,10 +367,10 @@ static void test_zone_proportions() {
         if (on_wing) {
             wing = true;
             const float z0 = -1.0f + (v.p.x - 2.0f) * std::tan(25.0f * 3.14159265f / 180.0f);
-            assert(v.p.z - z0 < 0.12f);                     // nothing further than ~20 cm from the edge
+            assert(v.p.z - z0 < 0.25f);                     // broader swept leading-edge band
         } else {
             nose = true;
-            assert(v.p.z < -13.6f);                          // small cap on the very tip, never the sides
+            assert(v.p.z < -10.5f);                          // expanded aerodynamic nose cone icing
         }
     }
     assert(nose && wing);
@@ -377,7 +402,7 @@ static void test_auto_weather() {
     cloud.cloud_factor = 1.0f;
     ice::IceController c;
     auto o = run(c, cloud, 30.0f);
-    assert(o.exterior_level > 0.15f && o.exterior_level < 0.5f);   // visible after half a minute
+    assert(o.exterior_level > 0.35f && o.exterior_level <= 1.0f);  // faster visible buildup after half a minute
     o = run(c, cloud, 120.0f);
     assert(o.exterior_level > 0.85f && o.glass_level > 0.85f);
     assert(o.ground_frost_level < 0.01f);                          // no parked frost in flight

@@ -38,13 +38,14 @@ struct BuildConfig {
     float windward_keep_min   = 0.22f;   // higher = narrower leading-edge band
     float ground_up_min       = 0.28f;   // higher = frost only on flatter top surfaces
     float curvature_boost     = 0.35f;   // higher = more surfaces count as "sharp edge"
-    float min_island_area_m2  = 0.08f;   // prune tiny disconnected floating patches
+    float min_island_area_m2  = 0.18f;   // prune tiny disconnected floating patches
     int   smooth_iters        = 3;       // normal-field smoothing (curvature uses at most 1)
     float edge_target_m       = 0.12f;   // subdivision size for the leading-edge / frost-edge bands
     float glass_rim_max_m     = 0.14f;   // widest frost rim measured from the window frame
     bool  skip_animated_sub   = true;    // skip moving flaps/gears/fans
     bool  enable_glass_ice    = true;
-    bool  glass_double_sided  = false;   // false keeps frost invisible from inside the cockpit
+    bool  glass_double_sided  = true;    // true keeps frost visible from inside the cockpit too
+    int   glass_style         = 0;       // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px
     int   stage_count         = kIceStages;
     bool  enable_probe        = false;
     Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};
@@ -52,7 +53,10 @@ struct BuildConfig {
 
 struct BuildStats {
     bool ok = false;
-    std::vector<std::string> exterior_stage_paths;     // leading edges (rime.png)
+    std::vector<std::string> exterior_stage_paths;     // aggregate / legacy (rime.png)
+    std::vector<std::string> wings_stage_paths;        // wings + horizontal tail (rime.png)
+    std::vector<std::string> engines_stage_paths;      // engine inlet lips (rime.png)
+    std::vector<std::string> unheated_stage_paths;     // nose + vertical tail + unheated (rime.png)
     std::vector<std::string> ground_stage_paths;       // flat top surfaces (frost.png)
     std::vector<std::string> ground_edge_stage_paths;  // feathered border of the frost (frost_edge.png)
     std::vector<std::string> glass_stage_paths;        // cabin window rims (glass.png)
@@ -64,6 +68,9 @@ struct BuildStats {
     int    hidden_src_objs   = 0;
     int    excluded_src_objs = 0;
     size_t exterior_tris     = 0;
+    size_t wings_tris        = 0;
+    size_t engines_tris      = 0;
+    size_t unheated_tris     = 0;
     size_t ground_frost_tris = 0;   // core + edge
     size_t glass_tris        = 0;
     size_t probe_tris        = 0;

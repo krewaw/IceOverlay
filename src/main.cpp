@@ -1,4 +1,4 @@
-// IceOverlay v2.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.2 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -52,6 +52,8 @@ float g_nudge_y = 0.0f;
 float g_nudge_z = 0.0f;
 int   g_nudge_step_idx = 1;
 float g_ui_scale = 1.0f;
+int   g_glass_style = 0;
+bool  g_glass_double_sided = true;
 
 // ---- deferred / automatic rebuild ------------------------------------------------------------
 // Add-on aircraft (ToLiss, Zibo ...) create and fill their datarefs some seconds after
@@ -126,8 +128,8 @@ struct StageSet {
     }
 };
 
-StageSet g_rime, g_frost, g_frost_edge, g_cabin, g_cockpit, g_probe;
-StageSet* const g_sets[] = {&g_rime, &g_frost, &g_frost_edge, &g_cabin, &g_cockpit, &g_probe};
+StageSet g_wings, g_engines, g_unheated, g_frost, g_frost_edge, g_cabin, g_cockpit, g_probe;
+StageSet* const g_sets[] = {&g_wings, &g_engines, &g_unheated, &g_frost, &g_frost_edge, &g_cabin, &g_cockpit, &g_probe};
 
 XPLMFlightLoopID g_fl_id = nullptr;
 
@@ -265,27 +267,33 @@ bool load_nudge() {
 // Settings are stored as integers so that the system locale cannot break them.
 void save_settings() {
     if (FILE* f = std::fopen(settings_path().c_str(), "w")) {
-        std::fprintf(f, "%d %d %d %d %d %d\n",
+        std::fprintf(f, "%d %d %d %d %d %d %d %d\n",
                      static_cast<int>(std::lround(g_ui_scale * 100.0f)),
                      g_controller.mode == ice::Mode::ManualTest ? 1 : 0,
                      g_controller.exterior_opt ? 1 : 0,
                      g_controller.ground_frost_opt ? 1 : 0,
                      g_controller.glass_ice_opt ? 1 : 0,
-                     g_nudge_step_idx);
+                     g_nudge_step_idx,
+                     g_glass_style,
+                     g_glass_double_sided ? 1 : 0);
         std::fclose(f);
     }
 }
 
 void load_settings() {
     if (FILE* f = std::fopen(settings_path().c_str(), "r")) {
-        int scale = 100, manual = 0, e = 1, gr = 1, gl = 1, step = 1;
-        if (std::fscanf(f, "%d %d %d %d %d %d", &scale, &manual, &e, &gr, &gl, &step) == 6) {
+        int scale = 100, manual = 0, e = 1, gr = 1, gl = 1, step = 1, gstyle = 0, gdouble = 1;
+        const int n = std::fscanf(f, "%d %d %d %d %d %d %d %d",
+                                  &scale, &manual, &e, &gr, &gl, &step, &gstyle, &gdouble);
+        if (n >= 6) {
             g_ui_scale = std::clamp(static_cast<float>(scale) / 100.0f, 0.75f, 2.0f);
             // the mode is deliberately not restored: every session starts in Auto Weather
             g_controller.exterior_opt = e != 0;
             g_controller.ground_frost_opt = gr != 0;
             g_controller.glass_ice_opt = gl != 0;
             g_nudge_step_idx = std::clamp(step, 0, 3);
+            if (n >= 7) g_glass_style = std::clamp(gstyle, 0, 1);
+            if (n >= 8) g_glass_double_sided = gdouble != 0;
         }
         std::fclose(f);
     }
@@ -317,6 +325,8 @@ void rebuild_for_current_aircraft() {
     g_last_scan = ice::scan_acf(acf);
     g_last_profile = ice::load_aircraft_profile(g_plugin_dir + "/profiles", g_last_scan.aircraft_id, acf);
     g_build_cfg = config_from_profile(g_last_profile);
+    g_build_cfg.glass_style = g_glass_style;
+    g_build_cfg.glass_double_sided = g_glass_double_sided;
 
     if (!load_nudge() && g_last_profile.has_nudge_default) {
         g_nudge_y = g_last_profile.nudge_y_m;
@@ -332,7 +342,9 @@ void rebuild_for_current_aircraft() {
         return;
     }
 
-    g_rime.load(g_last_stats.exterior_stage_paths);
+    g_wings.load(g_last_stats.wings_stage_paths);
+    g_engines.load(g_last_stats.engines_stage_paths);
+    g_unheated.load(g_last_stats.unheated_stage_paths);
     g_frost.load(g_last_stats.ground_stage_paths);
     g_frost_edge.load(g_last_stats.ground_edge_stage_paths);
     g_cabin.load(g_last_stats.glass_stage_paths);
@@ -578,13 +590,15 @@ float flight_loop_cb(float elapsed, float, int, void*) {
     di.y = static_cast<float>(XPLMGetDatad(g_ref.y) + n.y);
     di.z = static_cast<float>(XPLMGetDatad(g_ref.z) + n.z);
 
-    g_rime.update(out.exterior_level, di);
+    g_wings.update(out.wings_level, di);
+    g_engines.update(out.engines_level, di);
+    g_unheated.update(out.unheated_level, di);
     g_frost.update(out.ground_frost_level, di);
     g_frost_edge.update(out.ground_frost_level, di);
     g_cabin.update(out.glass_level, di);
     g_cockpit.update(out.cockpit_glass_level, di);
-    // the thin detector probe collects ice about 2.8x faster than a wing
-    g_probe.update(std::clamp(out.exterior_level * 2.8f, 0.0f, 1.0f), di);
+    // the thin detector probe collects ice about 2.8x faster than an unheated leading edge
+    g_probe.update(std::clamp(out.unheated_level * 2.8f, 0.0f, 1.0f), di);
     return -1.0f;
 }
 
@@ -612,6 +626,8 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.zone_enabled[2] = g_controller.glass_ice_opt;
     m.nudge_step_idx = g_nudge_step_idx;
     m.ui_scale = g_ui_scale;
+    m.glass_style = g_glass_style;
+    m.glass_double_sided = g_glass_double_sided;
     m.live[0] = o.exterior_level;
     m.live[1] = o.ground_frost_level;
     m.live[2] = (std::max)(o.glass_level, o.cockpit_glass_level);
@@ -630,6 +646,9 @@ void ui_fill_model(iceui::Model& m, void*) {
     w.wing_anti_ice = in.wing_deice_on;
     w.inlet_anti_ice = in.inlet_heat_on;
     w.window_heat = in.window_heat_on;
+    w.wings_level = o.wings_level;
+    w.engines_level = o.engines_level;
+    w.unheated_level = o.unheated_level;
     w.condition = describe_weather(in, w.icing_drive, w.tat_c);
 
     m.aircraft_id = g_last_scan.aircraft_id;
@@ -675,6 +694,8 @@ void ui_apply(iceui::Model& m, iceui::Commands& c, void*) {
     g_controller.glass_ice_opt = m.zone_enabled[2];
     g_nudge_step_idx = std::clamp(m.nudge_step_idx, 0, 3);
     g_ui_scale = std::clamp(m.ui_scale, 0.75f, 2.0f);
+    g_glass_style = std::clamp(m.glass_style, 0, 1);
+    g_glass_double_sided = m.glass_double_sided;
 
     if (c.all_off)  g_controller.set_all_test(0.0f);
     if (c.all_full) g_controller.set_all_test(1.0f);

@@ -146,6 +146,9 @@ void tab_weather(Model& m) {
         row("Wing anti-ice", w.wing_anti_ice ? "ON" : "off", w.wing_anti_ice ? kGood : kText);
         row("Engine anti-ice", w.inlet_anti_ice ? "ON" : "off", w.inlet_anti_ice ? kGood : kText);
         row("Window heat", w.window_heat ? "ON" : "off", w.window_heat ? kGood : kText);
+        std::snprintf(b, sizeof(b), "%.0f%%", w.wings_level * 100.0f);     row("Zone: Wings", b);
+        std::snprintf(b, sizeof(b), "%.0f%%", w.engines_level * 100.0f);   row("Zone: Engines", b);
+        std::snprintf(b, sizeof(b), "%.0f%%", w.unheated_level * 100.0f);  row("Zone: Nose / Tail", b);
         ImGui::EndTable();
     }
     end_card();
@@ -228,6 +231,24 @@ void tab_settings(Model& m, Commands& c, PanelState& st) {
         c.settings_changed = true;
     }
     if (!ImGui::IsItemActive()) st.scale_edit = 0.0f;
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted, "Window frost textures (rebuilds cache)");
+    const ImVec2 gs(px(195), px(30));
+    if (toggle_button("Standard 1024px", m.glass_style == 0, gs) && m.glass_style != 0) {
+        m.glass_style = 0;
+        c.settings_changed = true;
+        c.rebuild = true;
+    }
+    ImGui::SameLine();
+    if (toggle_button("Classic 4-stage 512px", m.glass_style == 1, gs) && m.glass_style != 1) {
+        m.glass_style = 1;
+        c.settings_changed = true;
+        c.rebuild = true;
+    }
+    if (ImGui::Checkbox("Show window frost inside cockpit", &m.glass_double_sided)) {
+        c.settings_changed = true;
+        c.rebuild = true;
+    }
     ImGui::Spacing();
     ImGui::Text("IceOverlay %s", m.version.c_str());
     ImGui::TextColored(kMuted, "%d growth stages per zone, one visible at a time.", m.stage_count);
