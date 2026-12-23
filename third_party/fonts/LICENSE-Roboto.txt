@@ -1,0 +1,2 @@
+Roboto Medium (c) Google, Apache License 2.0 - https://www.apache.org/licenses/LICENSE-2.0
+Embedded (compressed) copy taken from Dear ImGui v1.91.9 misc/fonts/Roboto-Medium.ttf.

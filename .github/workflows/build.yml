@@ -1,0 +1,103 @@
+name: Build IceOverlay (Win / Linux)
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & run core + UI unit tests
+        run: |
+          cmake -S . -B build_tests -DICE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_tests --config Release
+          ctest --test-dir build_tests --output-on-failure
+
+  prepare-release:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure GitHub Release exists (Draft during build)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF_NAME}"; else TAG="v2.1-dev"; fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "IceOverlay $TAG" --draft --generate-notes
+
+  build-plugin:
+    needs: [unit-tests, prepare-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            plat: win
+            out_file: win.xpl
+            cmake_extra: -A x64
+          - os: ubuntu-latest
+            plat: lin
+            out_file: lin.xpl
+            cmake_extra: -DCMAKE_BUILD_TYPE=Release
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenGL headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev
+
+      - name: Download X-Plane Plugin SDK
+        shell: bash
+        run: |
+          mkdir -p sdk_dl
+          curl -fL "https://developer.x-plane.com/wp-content/plugins/code-sample-generation/sdk_zip_files/XPSDK303.zip" -o sdk_dl/sdk.zip \
+            || curl -fL "https://developer.x-plane.com/wp-content/plugins/code-sample-generation/sdk_zip_files/XPSDK401.zip" -o sdk_dl/sdk.zip
+          PY=$(command -v python3 || command -v python)
+          "$PY" -c "import zipfile; zipfile.ZipFile('sdk_dl/sdk.zip').extractall('sdk_dl')"
+          SDK_DIR=$(find sdk_dl -maxdepth 3 -name CHeaders -type d | head -n 1 | xargs dirname)
+          echo "XPSDK_DIR=$PWD/$SDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Configure & build (${{ matrix.plat }})
+        shell: bash
+        run: |
+          cmake -S . -B build -DXPSDK_DIR="$XPSDK_DIR" ${{ matrix.cmake_extra }}
+          cmake --build build --config Release
+
+      - name: Stage binary to Draft Release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF_NAME}"; else TAG="v2.1-dev"; fi
+          mkdir -p dist/64
+          BIN=$(find build -name "${{ matrix.out_file }}" -type f | head -n 1)
+          test -n "$BIN"
+          cp "$BIN" "dist/64/${{ matrix.out_file }}"
+          gh release upload "$TAG" "dist/64/${{ matrix.out_file }}" --clobber
+
+  package-release:
+    needs: build-plugin
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack zip, remove temp .xpl assets & publish Release
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF_NAME}"; else TAG="v2.1-dev"; fi
+          mkdir -p downloaded_bins pkg/IceOverlay/64 pkg/IceOverlay/cache
+          gh release download "$TAG" -D downloaded_bins -p '*.xpl'
+          cp downloaded_bins/*.xpl pkg/IceOverlay/64/
+          cp -r textures profiles README.md LICENSE pkg/IceOverlay/
+          (cd pkg && zip -r "../IceOverlay-${TAG}.zip" IceOverlay)
+          gh release upload "$TAG" "IceOverlay-${TAG}.zip" --clobber
+          gh release delete-asset "$TAG" win.xpl --yes || true
+          gh release delete-asset "$TAG" lin.xpl --yes || true
+          gh release edit "$TAG" --draft=false --latest

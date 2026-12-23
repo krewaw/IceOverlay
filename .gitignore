@@ -1,0 +1,8 @@
+build/
+xpsdk.zip
+xpsdk_raw/
+dist/
+64/
+cache/*.obj
+*.pyc
+__pycache__/

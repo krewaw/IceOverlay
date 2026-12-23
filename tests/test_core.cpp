@@ -1,0 +1,556 @@
+// Tests must really run in Release too (CMake defines NDEBUG there, which would turn assert() into a no-op).
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include "acf_parser.h"
+#include "ice_logic.h"
+#include "ice_math.h"
+#include "obj8_builder.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+static std::string read_file(const std::string& path) {
+    std::ifstream f(path);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+static bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) < eps; }
+
+struct Vt { ice::Vec3 p, n; float s, t; };
+
+static std::vector<Vt> read_vt(const std::string& path) {
+    std::ifstream f(path);
+    std::string line;
+    std::vector<Vt> out;
+    while (std::getline(f, line)) {
+        if (line.rfind("VT ", 0) != 0) continue;
+        std::istringstream is(line.substr(3));
+        Vt v{};
+        is >> v.p.x >> v.p.y >> v.p.z >> v.n.x >> v.n.y >> v.n.z >> v.s >> v.t;
+        out.push_back(v);
+    }
+    return out;
+}
+
+static std::vector<int> read_idx(const std::string& path) {
+    std::ifstream f(path);
+    std::string line;
+    std::vector<int> out;
+    while (std::getline(f, line)) {
+        std::istringstream is(line);
+        std::string cmd;
+        is >> cmd;
+        if (cmd != "IDX" && cmd != "IDX10") continue;
+        int i;
+        while (is >> i) out.push_back(i);
+    }
+    return out;
+}
+
+static void test_euler_convention() {
+    using ice::Vec3;
+    const Vec3 nose{0, 0, -1}, aft{0, 0, 1}, right{1, 0, 0}, up{0, 1, 0};
+    // heading 90 = east: nose -> +X(east), aft -> -X
+    Vec3 a = ice::body_to_local(nose, 0, 0, 90);
+    assert(near(a.x, 1.0f) && near(a.z, 0.0f));
+    Vec3 b = ice::body_to_local(aft, 0, 0, 90);
+    assert(near(b.x, -1.0f));
+    // heading 180 = south: nose -> +Z
+    Vec3 c = ice::body_to_local(nose, 0, 0, 180);
+    assert(near(c.z, 1.0f));
+    // pitch +10: nose goes UP
+    assert(ice::body_to_local(nose, 0, 10, 0).y > 0.1f);
+    // roll +30: right wing goes DOWN, up-vector tilts to the right
+    assert(ice::body_to_local(right, 30, 0, 0).y < -0.4f);
+    assert(ice::body_to_local(up, 30, 0, 0).x > 0.4f);
+    // heading applied last: pitched-up nose at heading 90 still points east and up
+    Vec3 d = ice::body_to_local(nose, 0, 10, 90);
+    assert(d.x > 0.9f && d.y > 0.1f);
+}
+
+static std::string make_acf_dir(const std::string& name) {
+    fs::path d = fs::temp_directory_path() / name;
+    fs::remove_all(d);
+    fs::create_directories(d / "objects");
+    fs::create_directories(d / "cache");
+    return d.string();
+}
+
+static void test_name_matching_and_lod() {
+    std::string dir = make_acf_dir("ice_test_names_v14");
+    fs::create_directories(dir + "/objects/cabin");
+    {
+        std::ofstream f(dir + "/Jet.acf");
+        f << "I\n1100 Version\nACF\nP acf/_cgY 0\nP acf/_cgZ 0\n";
+        f << "P _obja/0/_v10_att_file_stl cabin/737_glass_exterior.obj\nP _obja/0/_obj_flags 2\n";
+        f << "P _obja/1/_v10_att_file_stl wings_glass.obj\nP _obja/1/_obj_flags 2\n";
+        f << "P _obja/2/_v10_att_file_stl hull.obj\nP _obja/2/_obj_flags 24\n";
+    }
+    auto quad_obj = [](const std::string& p, bool with_lod) {
+        std::ofstream f(p);
+        f << "I\n800\nOBJ\n";
+        for (int i = 0; i < 6; ++i) f << "VT " << i << " 0 -1 0 0 -1 0 0\n";
+        for (int i = 0; i < 6; ++i) f << "IDX " << i << "\n";
+        if (with_lod) {
+            f << "ATTR_LOD 0 1000\nTRIS 0 3\nATTR_LOD 1000 4000\nTRIS 3 3\n";   // 2nd block = low detail copy
+        } else {
+            f << "TRIS 0 3\n";
+        }
+    };
+    quad_obj(dir + "/objects/cabin/737_glass_exterior.obj", false);
+    quad_obj(dir + "/objects/wings_glass.obj", false);
+    quad_obj(dir + "/objects/hull.obj", true);
+
+    auto scan = ice::scan_acf(dir + "/Jet.acf");
+    // directory name "cabin/" must not disqualify the exterior glass
+    assert(scan.glass_objs.size() == 1);
+    assert(scan.glass_objs[0].rel_path == "cabin/737_glass_exterior.obj");
+    // wings_glass is neither window glass nor an opaque exterior shell
+    assert(scan.exterior_objs.size() == 1 && scan.exterior_objs[0].rel_path == "hull.obj");
+
+    ice::BuildConfig cfg;
+    cfg.min_island_area_m2 = 0.0f; // synthetic collinear test triangle has 0 area
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+    // only the first (selective) LOD is used: the low-detail copy would double the triangles
+    assert(st.exterior_tris >= 1);
+    for (const auto& v : read_vt(st.exterior_stage_paths.front())) assert(v.p.x < 2.5f);
+}
+
+// Window frost: outward only (whatever the source normals say), wound like the rest of the
+// aircraft, a rim that starts at the frame and leaves the middle of the pane clear.
+static void test_glass_rim() {
+    std::string dir = make_acf_dir("ice_test_glass_v20");
+    {
+        std::ofstream f(dir + "/UV.acf");
+        f << "I\n1100 Version\nACF\nP acf/_cgY 0\nP acf/_cgZ 0\n";
+        f << "P _obja/0/_v10_att_file_stl glass.obj\nP _obja/0/_obj_flags 2\n";
+    }
+    {
+        std::ofstream f(dir + "/objects/glass.obj");
+        f << "I\n800\nOBJ\n";
+        struct Q { float v[4][3]; float n[3]; };
+        const Q panes[2] = {
+            // windshield 1.2 x 0.6 with INWARD normals
+            {{{-0.6f, 1, -14}, {0.6f, 1, -14}, {0.6f, 1.6f, -14}, {-0.6f, 1.6f, -14}}, {0, 0, 1}},
+            // passenger window on the left side, 0.23 x 0.33, outward normals
+            {{{-1.9f, 1, 2}, {-1.9f, 1, 2.23f}, {-1.9f, 1.33f, 2.23f}, {-1.9f, 1.33f, 2}}, {-1, 0, 0}},
+        };
+        std::vector<int> idx;
+        int base = 0;
+        for (const auto& q : panes) {
+            for (const auto& p : q.v)
+                f << "VT " << p[0] << ' ' << p[1] << ' ' << p[2] << ' ' << q.n[0] << ' ' << q.n[1] << ' ' << q.n[2] << " 0 0\n";
+            idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            base += 4;
+        }
+        for (int i : idx) f << "IDX " << i << "\n";
+        f << "TRIS 0 " << idx.size() << "\n";
+    }
+    auto scan = ice::scan_acf(dir + "/UV.acf");
+    assert(scan.glass_objs.size() == 1);
+    ice::BuildConfig cfg;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok && st.glass_tris > 20);
+
+    // the windshield belongs to the cockpit group (window heat), the passenger window does not
+    auto vt = read_vt(st.cockpit_stage_paths.front());
+    auto idx = read_idx(st.cockpit_stage_paths.front());
+    for (const auto& v : vt) assert(v.p.z < -10);
+    const int base = static_cast<int>(vt.size());
+    for (const auto& v : read_vt(st.glass_stage_paths.front())) { assert(v.p.z > 0); vt.push_back(v); }
+    for (int i : read_idx(st.glass_stage_paths.front())) idx.push_back(i + base);
+    assert(idx.size() == st.glass_tris * 3);
+    int shield = 0, side = 0;
+    for (const auto& v : vt) {
+        if (v.p.z < -10) { ++shield; assert(v.p.z < -14.0f && v.n.z < -0.9f); }   // outside of the glass
+        else { ++side; assert(v.p.x < -1.9f && v.n.x < -0.9f); }
+        assert(v.t >= 0.0f && v.t <= 1.0f);
+    }
+    assert(shield > 0 && side > 0);
+    // the middle of the windshield stays clear: no frost vertex with any opacity there
+    for (const auto& v : vt)
+        if (v.p.z < -10 && std::fabs(v.p.x) < 0.3f && std::fabs(v.p.y - 1.3f) < 0.1f) assert(v.t < 0.2f);
+    // the frame itself is fully covered
+    float tmax = 0;
+    for (const auto& v : vt) tmax = std::max(tmax, v.t);
+    assert(tmax > 0.95f);
+    // triangles are wound against the outward normal (X-Plane convention, no exterior to learn from)
+    for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+        const auto &a = vt[idx[i]], &b = vt[idx[i + 1]], &c = vt[idx[i + 2]];
+        const float ux = b.p.x - a.p.x, uy = b.p.y - a.p.y, uz = b.p.z - a.p.z;
+        const float wx = c.p.x - a.p.x, wy = c.p.y - a.p.y, wz = c.p.z - a.p.z;
+        const float d = (uy * wz - uz * wy) * a.n.x + (uz * wx - ux * wz) * a.n.y + (ux * wy - uy * wx) * a.n.z;
+        assert(d <= 1e-9f);
+    }
+}
+
+
+static void test_hide_dataref_and_anim_hide() {
+    std::string dir = make_acf_dir("ice_test_variants_v15");
+    {
+        std::ofstream f(dir + "/A320Mock.acf");
+        f << "I\n1100 Version\nACF\nP acf/_cgY 0\nP acf/_cgZ 0\n";
+        f << "P _obja/0/_v10_att_file_stl engines_ceo.obj\nP _obja/0/_obj_flags 24\n";
+        f << "P _obja/0/_obj_hide_dataref AirbusFBW/HideCEO\n";
+        f << "P _obja/1/_v10_att_file_stl engines_neo.obj\nP _obja/1/_obj_flags 24\n";
+        f << "P _obja/1/_obj_hide_dataref AirbusFBW/HideNEO\n";
+    }
+    auto make_eng = [](const std::string& p) {
+        std::ofstream f(p);
+        f << "I\n800\nOBJ\n";
+        f << "VT 0 0 -1  0 0 -1  0 0\nVT 1 0 -1  0 0 -1  1 0\nVT 0 1 -1  0 0 -1  0 1\n";
+        f << "VT 2 0 -1  0 0 -1  0 0\nVT 3 0 -1  0 0 -1  1 0\nVT 2 1 -1  0 0 -1  0 1\n";
+        f << "IDX 0\nIDX 1\nIDX 2\nIDX 3\nIDX 4\nIDX 5\n";
+        f << "TRIS 0 3\n";
+        f << "ANIM_begin\nANIM_hide 0.5 1.5 AirbusFBW/HideExtra\nTRIS 3 3\nANIM_end\n";
+    };
+    make_eng(dir + "/objects/engines_ceo.obj");
+    make_eng(dir + "/objects/engines_neo.obj");
+
+    auto scan = ice::scan_acf(dir + "/A320Mock.acf");
+    assert(scan.exterior_objs.size() == 2);
+    assert(scan.exterior_objs[0].hide_dataref == "AirbusFBW/HideCEO");
+
+    ice::DrefEvalFn eval = [](const std::string& name, float& out_val) {
+        if (name == "AirbusFBW/HideCEO")   { out_val = 1.0f; return true; } // CEO hidden
+        if (name == "AirbusFBW/HideNEO")   { out_val = 0.0f; return true; } // NEO active
+        if (name == "AirbusFBW/HideExtra") { out_val = 1.0f; return true; } // Extra hidden
+        return false;
+    };
+    ice::BuildConfig cfg;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures", eval);
+    assert(st.ok);
+    assert(st.hidden_src_objs == 1);
+    for (const auto& v : read_vt(st.exterior_stage_paths.front()))
+        assert(v.p.x > -0.1f && v.p.x < 1.2f); // ONLY the active NEO non-hidden triangle
+
+    // the decisions are remembered, so a late / changed dataref is detected
+    assert(st.dref_checks.size() == 3);
+    assert(!ice::dref_checks_changed(st.dref_checks, eval));
+    ice::DrefEvalFn neo_to_ceo = [](const std::string& name, float& v) {
+        v = (name == "AirbusFBW/HideNEO") ? 1.0f : 0.0f;
+        return true;
+    };
+    assert(ice::dref_checks_changed(st.dref_checks, neo_to_ceo));
+}
+
+static float max_y_abs_x_below(const std::vector<Vt>& vt, float x) {
+    float m = -1e9f;
+    for (const auto& v : vt) if (std::fabs(v.p.x) < x) m = std::max(m, v.p.y);
+    return m;
+}
+
+// A synthetic airliner: fuselage tube with a hemispherical nose plus a swept wing with a rounded
+// leading edge. Rime must hug the nose tip and the leading edge; parked frost must stay on top.
+static void test_zone_proportions() {
+    std::string dir = make_acf_dir("ice_test_shape_v20");
+    {
+        std::ofstream f(dir + "/Shape.acf");
+        f << "I\n1100 Version\nACF\nP acf/_cgY 0\nP acf/_cgZ 0\n";
+        f << "P _obja/0/_v10_att_file_stl hull.obj\nP _obja/0/_obj_flags 24\n";
+    }
+    std::vector<std::string> vts;
+    std::vector<int> idx;
+    auto push = [&](float x, float y, float z, float nx, float ny, float nz) {
+        std::ostringstream os;
+        os << "VT " << x << ' ' << y << ' ' << z << ' ' << nx << ' ' << ny << ' ' << nz << " 0 0";
+        vts.push_back(os.str());
+        return static_cast<int>(vts.size()) - 1;
+    };
+    // grid -> triangles, wound against the outward normal (X-Plane: clockwise front faces)
+    auto grid = [&](int rows, int cols, const std::vector<int>& ids) {
+        for (int r = 0; r + 1 < rows; ++r)
+            for (int c = 0; c + 1 < cols; ++c) {
+                const int a = ids[r * cols + c], b = ids[r * cols + c + 1];
+                const int d = ids[(r + 1) * cols + c], e = ids[(r + 1) * cols + c + 1];
+                idx.insert(idx.end(), {a, d, b, b, d, e});
+            }
+    };
+    constexpr float pi = 3.14159265f, R = 2.0f;
+    {   // nose hemisphere (z = -14 .. -12) and tube (z = -12 .. 10)
+        std::vector<int> ids;
+        const int cols = 33;
+        int rows = 0;
+        for (int i = 0; i <= 12; ++i, ++rows) {
+            const float th = 0.5f * pi * i / 12.0f;                 // 0 = tip
+            for (int c = 0; c < cols; ++c) {
+                const float ph = 2.0f * pi * c / (cols - 1);
+                const float nx = std::sin(th) * std::cos(ph), ny = std::sin(th) * std::sin(ph), nz = -std::cos(th);
+                ids.push_back(push(R * nx, R * ny, -12.0f + R * nz, nx, ny, nz));
+            }
+        }
+        for (float z : {-6.0f, 0.0f, 10.0f}) {
+            for (int c = 0; c < cols; ++c) {
+                const float ph = 2.0f * pi * c / (cols - 1);
+                ids.push_back(push(R * std::cos(ph), R * std::sin(ph), z, std::cos(ph), std::sin(ph), 0));
+            }
+            ++rows;
+        }
+        grid(rows, cols, ids);
+    }
+    {   // right wing: 25 degree sweep, 10 cm nose radius, 2 m flat chord, span x = 2 .. 16
+        const float sw = 25.0f * pi / 180.0f, r = 0.10f;
+        std::vector<int> ids;
+        const int cols = 15;
+        std::vector<std::pair<float, float>> prof;   // (angle from forward, extra chord)
+        for (int i = -4; i <= 4; ++i) prof.push_back({i * pi / 8.0f, 0.0f});
+        prof.insert(prof.begin(), {-pi / 2, 2.0f});
+        prof.push_back({pi / 2, 2.0f});
+        for (const auto& pr : prof)
+            for (int c = 0; c < cols; ++c) {
+                const float x = 2.0f + c;
+                const float z0 = -1.0f + (x - 2.0f) * std::tan(sw);
+                const float a = pr.first;
+                const float nx = std::sin(sw) * std::cos(a), ny = std::sin(a), nz = -std::cos(sw) * std::cos(a);
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                ids.push_back(push(x, r * std::sin(a), z0 - r * std::cos(a) + pr.second, nx / len, ny / len, nz / len));
+            }
+        grid(static_cast<int>(prof.size()), cols, ids);
+    }
+    {
+        std::ofstream f(dir + "/objects/hull.obj");
+        f << "I\n800\nOBJ\n";
+        for (const auto& v : vts) f << v << "\n";
+        for (int i : idx) f << "IDX " << i << "\n";
+        f << "TRIS 0 " << idx.size() << "\n";
+    }
+    auto scan = ice::scan_acf(dir + "/Shape.acf");
+    ice::BuildConfig cfg;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+    assert(st.span_m > 17.0f && st.length_m > 23.0f);
+
+    const auto rime = read_vt(st.exterior_stage_paths.back());
+    bool nose = false, wing = false;
+    const float t_visible = 0.20f;   // below this the last stage is still transparent on average
+    for (const auto& v : rime) {
+        if (v.t < t_visible) continue;
+        const bool on_wing = std::fabs(v.p.x) > 1.9f && v.p.z > -5.0f;
+        if (on_wing) {
+            wing = true;
+            const float z0 = -1.0f + (v.p.x - 2.0f) * std::tan(25.0f * 3.14159265f / 180.0f);
+            assert(v.p.z - z0 < 0.12f);                     // nothing further than ~20 cm from the edge
+        } else {
+            nose = true;
+            assert(v.p.z < -13.6f);                          // small cap on the very tip, never the sides
+        }
+    }
+    assert(nose && wing);
+    float umax_wing = 0;
+    for (const auto& v : rime) if (v.p.x > 5.0f) umax_wing = std::max(umax_wing, v.t);
+    assert(umax_wing > 0.9f);                                 // a swept leading edge still ices fully
+
+    // frost: only upward surfaces
+    for (const auto* list : {&st.ground_stage_paths, &st.ground_edge_stage_paths}) {
+        assert(!list->empty());
+        for (const auto& v : read_vt(list->back()))
+            assert(v.n.y > 0.78f || (list == &st.ground_edge_stage_paths && v.t < 0.2f));   // transparent fringe
+    }
+    assert(max_y_abs_x_below(read_vt(st.ground_stage_paths.back()), 1.0f) > 1.9f);
+}
+
+// Runs the Auto model for `seconds` of sim time.
+static ice::IceOutputs run(ice::IceController& c, const ice::SimInputs& in, float seconds) {
+    ice::IceOutputs o;
+    for (float t = 0; t < seconds; t += 0.1f) o = c.update(0.1f, in);
+    return o;
+}
+
+static void test_auto_weather() {
+    ice::SimInputs cloud;                 // climbing through a solid cloud
+    cloud.on_ground = false;
+    cloud.ground_speed_ms = cloud.airspeed_ms = 130.0f;
+    cloud.oat_deg_c = -10.0f;
+    cloud.cloud_factor = 1.0f;
+    ice::IceController c;
+    auto o = run(c, cloud, 30.0f);
+    assert(o.exterior_level > 0.15f && o.exterior_level < 0.5f);   // visible after half a minute
+    o = run(c, cloud, 120.0f);
+    assert(o.exterior_level > 0.85f && o.glass_level > 0.85f);
+    assert(o.ground_frost_level < 0.01f);                          // no parked frost in flight
+
+    auto heated = cloud;
+    heated.wing_deice_on = heated.window_heat_on = true;
+    o = run(c, heated, 40.0f);
+    assert(o.exterior_level < 0.1f);                               // anti-ice clears the wing
+    assert(o.cockpit_glass_level < 0.01f && o.glass_level > 0.8f); // window heat: cockpit only
+
+    // X-Plane reports only 7 % airframe ice: that must still be clearly visible
+    ice::IceController s;
+    ice::SimInputs sim;
+    sim.on_ground = false;
+    sim.airspeed_ms = sim.ground_speed_ms = 120.0f;
+    sim.oat_deg_c = -5.0f;
+    sim.frm_ice_left = 0.07f;
+    o = run(s, sim, 30.0f);
+    assert(o.exterior_level > 0.5f && o.cockpit_glass_level > 0.3f);
+
+    // clear cold air builds nothing, warm air melts
+    ice::IceController d;
+    ice::SimInputs dry = cloud;
+    dry.cloud_factor = 0.0f;
+    assert(run(d, dry, 120.0f).exterior_level < 0.01f);
+    run(d, cloud, 150.0f);
+    ice::SimInputs warm = dry;
+    warm.oat_deg_c = 15.0f;
+    o = run(d, warm, 200.0f);
+    assert(o.exterior_level < 0.01f && o.glass_level < 0.01f);
+
+    // ram heating: at high speed a mildly freezing cloud does not ice the leading edge
+    assert(ice::total_air_temp_c(-5.0f, 230.0f) > 15.0f);
+
+    // parked on a freezing apron: light frost right away, grows under freezing drizzle
+    ice::IceController g;
+    ice::SimInputs park;
+    park.oat_deg_c = -8.0f;
+    o = g.update(0.1f, park);
+    assert(o.ground_frost_level > 0.4f && o.ground_frost_level < 0.5f && o.exterior_level < 0.01f);
+    park.precip_ratio = 0.5f;
+    assert(run(g, park, 100.0f).ground_frost_level > 0.95f);
+
+    const ice::CloudLayer layer{1000.0f, 2000.0f, 6.0f};
+    assert(ice::cloud_factor_at(&layer, 1, 1500.0f) > 0.99f);
+    assert(ice::cloud_factor_at(&layer, 1, 2500.0f) == 0.0f);
+}
+
+int main() {
+    test_auto_weather();
+    test_euler_convention();
+    test_name_matching_and_lod();
+    test_glass_rim();
+    test_hide_dataref_and_anim_hide();
+    test_zone_proportions();
+
+    std::string dir = make_acf_dir("ice_test_acf_v13");
+
+    // Mock .acf with CG + _v10_att_y/z_acf_prt_ref (ToLiss A320 style)
+    {
+        std::ofstream f(dir + "/TestJet.acf");
+        f << "I\n1100 Version\nACF\n";
+        f << "P acf/_cgY -4.0\n";
+        f << "P acf/_cgZ 54.0\n";
+        f << "P _obja/0/_v10_att_file_stl fuselage.obj\n";
+        f << "P _obja/0/_obj_flags 24\n";
+        f << "P _obja/0/_v10_att_y_acf_prt_ref 0.4\n";
+        f << "P _obja/0/_v10_att_z_acf_prt_ref 20.75\n";
+        f << "P _obja/1/_v10_att_file_stl windshield.obj\n";
+        f << "P _obja/1/_obj_flags 24\n";
+        f << "P _obja/2/_v10_att_file_stl cockpit_inn.obj\n";
+        f << "P _obja/2/_obj_flags 1\n";
+    }
+
+    // Mock fuselage OBJ8: front nose face, top wing face, rear tail face
+    {
+        std::ofstream f(dir + "/objects/fuselage.obj");
+        f << "I\n800\nOBJ\n\n";
+        // Front face (normal -Z = windward 1.0)
+        f << "VT -1 0 -5  0 0 -1  0 0\n";
+        f << "VT  1 0 -5  0 0 -1  1 0\n";
+        f << "VT  0 1 -5  0 0 -1  0.5 1\n";
+        // Top face (normal +Y = upward 1.0, windward = 0.0 -> excluded from exterior)
+        f << "VT -2 1  0  0 1 0  0 0\n";
+        f << "VT  2 1  0  0 1 0  1 0\n";
+        f << "VT  0 1 -2  0 1 0  0.5 1\n";
+        // Rear face (normal +Z = windward 0.0 -> excluded)
+        f << "VT -1 0  5  0 0 1  0 0\n";
+        f << "VT  1 0  5  0 0 1  1 0\n";
+        f << "VT  0 1  5  0 0 1  0.5 1\n";
+        f << "IDX 0\nIDX 1\nIDX 2\n";
+        f << "IDX 3\nIDX 4\nIDX 5\n";
+        f << "IDX 6\nIDX 7\nIDX 8\n";
+        f << "TRIS 0 9\n";
+    }
+
+    // Mock glass OBJ8
+    {
+        std::ofstream f(dir + "/objects/windshield.obj");
+        f << "I\n800\nOBJ\nBLEND_GLASS\n\n";
+        f << "VT -0.8 1.2 -4.0  0 0.5 -0.866  0 0\n";
+        f << "VT  0.8 1.2 -4.0  0 0.5 -0.866  1 0\n";
+        f << "VT  0.0 1.8 -3.5  0 0.5 -0.866  0.5 1\n";
+        f << "IDX 0\nIDX 1\nIDX 2\n";
+        f << "TRIS 0 3\n";
+    }
+
+    // Mock interior OBJ8 (must be skipped!)
+    {
+        std::ofstream f(dir + "/objects/cockpit_inn.obj");
+        f << "I\n800\nOBJ\n";
+    }
+
+    auto scan = ice::scan_acf(dir + "/TestJet.acf");
+    assert(scan.exterior_objs.size() == 1);
+    assert(scan.glass_objs.size() == 1);
+    assert(scan.skipped_objs.size() == 1);
+
+    // Check net CG + _v10_att_*_acf_prt_ref offsets (in meters)
+    constexpr float kFtToM = 0.3048f;
+    assert(std::fabs((scan.exterior_objs[0].ty - scan.cg_y_m) - (0.4f - (-4.0f)) * kFtToM) < 1e-3f);
+    assert(std::fabs((scan.exterior_objs[0].tz - scan.cg_z_m) - (20.75f - 54.0f) * kFtToM) < 1e-3f);
+
+    ice::BuildConfig cfg;
+    assert(std::fabs(cfg.base_offset_m - 0.0080f) < 1e-5f);
+    cfg.min_island_area_m2 = 0.0f; // allow single synthetic test triangle
+    auto stats = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(stats.ok);
+    assert(stats.exterior_tris >= 1);
+    assert(stats.ground_frost_tris >= 1);
+
+    // 16 stages per zone, one shared texture, only the cutoff differs
+    assert(stats.exterior_stage_paths.size() == 16);
+    assert(stats.ground_stage_paths.size() == 16);
+    assert(!stats.report_path.empty());
+    std::string first = read_file(stats.exterior_stage_paths.front());
+    std::string last  = read_file(stats.exterior_stage_paths.back());
+    std::string gnd   = read_file(stats.ground_stage_paths.back());
+    assert(first.find("TEXTURE ../textures/rime.png") != std::string::npos);
+    assert(last.find("TEXTURE ../textures/rime.png") != std::string::npos);
+    assert(first.find("ATTR_no_blend 0.900") != std::string::npos);
+    assert(last.find("ATTR_no_blend 0.250") != std::string::npos);
+    assert(gnd.find("TEXTURE ../textures/frost.png") != std::string::npos);
+    for (int k = 2; k <= 16; ++k)
+        assert(ice::stage_cutoff(ice::ZoneTex::Rime, k, 16) < ice::stage_cutoff(ice::ZoneTex::Rime, k - 1, 16));
+
+    // Test smooth animated icing logic (ManualTest sweeps at 0.45/s)
+    ice::IceController ctrl;
+    ice::SimInputs in;
+    in.frm_ice_left = 0.8f;
+    in.oat_deg_c = -10.0f;
+    in.precip_ratio = 0.8f;
+    in.on_ground = true;
+    in.ground_speed_ms = 0.0f;
+    auto out1 = ctrl.update(0.5f, in);
+    assert(out1.exterior_level > 0.0f);
+    assert(out1.ground_frost_level > 0.0f);
+
+    ctrl.reset();
+    ctrl.set_all_test(1.0f);
+    auto step1 = ctrl.update(0.1f, in); // ~0.30 after 0.1 s (responsive ~0.33 s sweep!)
+    assert(step1.exterior_level > 0.25f && step1.exterior_level < 0.35f);
+    assert(step1.glass_level > 0.25f && step1.glass_level < 0.35f);
+    // Advance until settled (~4.0 s total)
+    for (int k = 0; k < 8; ++k) ctrl.update(0.5f, in);
+    assert(std::fabs(ctrl.current().exterior_level - 1.0f) < 1e-4f);
+    assert(std::fabs(ctrl.current().glass_level - 1.0f) < 1e-4f);
+
+    std::cout << "ALL v2.0 TESTS PASSED!\n"
+              << "  ext_tris=" << stats.exterior_tris
+              << " ground_tris=" << stats.ground_frost_tris
+              << " glass_tris=" << stats.glass_tris
+              << " net_dy=" << (scan.exterior_objs[0].ty - scan.cg_y_m)
+              << " net_dz=" << (scan.exterior_objs[0].tz - scan.cg_z_m) << "\n";
+    return 0;
+}

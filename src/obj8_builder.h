@@ -1,0 +1,90 @@
+#pragma once
+#include "acf_parser.h"
+#include "ice_math.h"
+#include "profile_loader.h"
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ice {
+
+// Growth stages per zone. All stages of a zone share ONE texture; only the alpha-test cutoff
+// (ATTR_no_blend <cutoff>) differs, and exactly one stage per zone is drawn at a time.
+constexpr int kIceStages = 16;
+
+// Optional callback queried during cache build to skip hidden aircraft variants
+// (_obj_hide_dataref and OBJ8 ANIM_hide / ANIM_show blocks, e.g. ToLiss CEO/NEO/windows).
+using DrefEvalFn = std::function<bool(const std::string& dref_name, float& out_val)>;
+
+// One visibility decision taken while building. Re-evaluating it later tells whether the
+// aircraft finished initialising its datarefs (or changed variant) and the cache is stale.
+struct DrefCheck {
+    enum Kind { ObjHide, AnimHide, AnimShow };
+    std::string name;
+    float v1 = 0.0f, v2 = 0.0f;
+    Kind  kind = ObjHide;
+    bool  hidden = false;   // decision that was used for the build
+
+    bool evaluate(const DrefEvalFn& eval) const;   // true = geometry is hidden right now
+};
+
+// True if at least one decision would be different now.
+bool dref_checks_changed(const std::vector<DrefCheck>& checks, const DrefEvalFn& eval);
+
+struct BuildConfig {
+    float base_offset_m       = 0.0080f; // shell offset along the normal
+    float tile_scale_m        = 1.00f;   // rime texture repeat along the leading edge (m)
+    float ground_tile_scale_m = 3.20f;   // ground frost texture repeat (m)
+    float windward_keep_min   = 0.22f;   // higher = narrower leading-edge band
+    float ground_up_min       = 0.28f;   // higher = frost only on flatter top surfaces
+    float curvature_boost     = 0.35f;   // higher = more surfaces count as "sharp edge"
+    float min_island_area_m2  = 0.08f;   // prune tiny disconnected floating patches
+    int   smooth_iters        = 3;       // normal-field smoothing (curvature uses at most 1)
+    float edge_target_m       = 0.12f;   // subdivision size for the leading-edge / frost-edge bands
+    float glass_rim_max_m     = 0.14f;   // widest frost rim measured from the window frame
+    bool  skip_animated_sub   = true;    // skip moving flaps/gears/fans
+    bool  enable_glass_ice    = true;
+    bool  glass_double_sided  = false;   // false keeps frost invisible from inside the cockpit
+    int   stage_count         = kIceStages;
+    bool  enable_probe        = false;
+    Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};
+};
+
+struct BuildStats {
+    bool ok = false;
+    std::vector<std::string> exterior_stage_paths;     // leading edges (rime.png)
+    std::vector<std::string> ground_stage_paths;       // flat top surfaces (frost.png)
+    std::vector<std::string> ground_edge_stage_paths;  // feathered border of the frost (frost_edge.png)
+    std::vector<std::string> glass_stage_paths;        // cabin window rims (glass.png)
+    std::vector<std::string> cockpit_stage_paths;      // cockpit window rims (window heat clears them)
+    std::vector<std::string> probe_stage_paths;
+    std::string report_path;
+    int    exterior_src_objs = 0;
+    int    glass_src_objs    = 0;
+    int    hidden_src_objs   = 0;
+    int    excluded_src_objs = 0;
+    size_t exterior_tris     = 0;
+    size_t ground_frost_tris = 0;   // core + edge
+    size_t glass_tris        = 0;
+    size_t probe_tris        = 0;
+    size_t pruned_ext_tris   = 0;
+    size_t pruned_gnd_tris   = 0;
+    float  span_m            = 0.0f;  // bounding box of the parsed exterior (0 if none)
+    float  length_m          = 0.0f;
+    std::vector<DrefCheck> dref_checks;
+    std::string error;
+};
+
+// Alpha-test cutoff used by stage k (1..count) of a zone.
+enum class ZoneTex { Rime, Frost, Glass };
+float stage_cutoff(ZoneTex zone, int k, int count);
+
+BuildStats build_ice_cache(
+    const AcfScanResult& scan,
+    const std::string& cache_dir,
+    const BuildConfig& cfg,
+    const std::string& textures_rel_prefix = "../textures",
+    const DrefEvalFn& dref_eval = nullptr,
+    const AircraftProfile* profile = nullptr);
+
+} // namespace ice
