@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.1
+- **Fix freeze/crash on Build ice cache**: switched ring-clipped zones (`_wings`, `_engines`, `_unheated`, `_ground`) from 16 duplicated OBJ8 files per zone to **1 single OBJ8 file per zone** with `ANIM_hide` driven by `iceoverlay/stage_level`. Uses buffered `fwrite` + fast-path unclipped triangles + flat ground frost fast path (~15× less disk/RAM/build time).
+
 ## v2.5
 - **Geometry-based ice growth (ring clipping)**: replaced whole-triangle culling with exact isoline slicing into 16 non-overlapping rings and 3 disjoint `ATTR_no_blend` bands (core / mid / fringe). Restores smooth expanding ice growth across all 16 stages with zero stair-stepping and zero UV barcode streaks.
 - **Anti-repetition ground frost**: added 2-scale position-only noise (~1.7 m and ~0.35 m) to ground frost and merged `_ground` + `_gedge` into one single ring-clipped zone (saves 16 loaded objects, frost cutoff floor >= 0.52).

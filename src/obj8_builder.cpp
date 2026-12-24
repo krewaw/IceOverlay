@@ -1195,21 +1195,27 @@ bool write_ring_stages(const std::string& cache_dir,
     if (mesh.empty()) return false;
     const int N = std::clamp(num_stages, 2, 32);
 
-    // Pre-slice every animation group into N non-overlapping rings (r = 1..N) once.
-    // Ring r holds triangles where thr(r) <= u < thr(r-1).
+    // Slice every animation group ONCE into N non-overlapping rings (r = 1..N).
+    // All vertices are stored once in a single OBJ8 file per zone; stage visibility
+    // is switched by two ANIM_hide commands on iceoverlay/stage_level.
     struct RingGroup {
         int anim = 0;
-        std::vector<Vertex> verts;
-        std::vector<int> first;   // size N+2; ring r = [first[r], first[r+1])
+        std::vector<int> first;   // size N+2; ring r = [first[r], first[r+1]) in global all_verts
     };
+    std::vector<Vertex> all_verts;
+    all_verts.reserve(mesh.index_count());
     std::vector<RingGroup> rgroups;
     rgroups.reserve(mesh.groups.size());
+
+    // Temporary per-ring buffer so each group's rings stay contiguous
+    std::vector<Vertex> g_verts;
     for (const auto& g : mesh.groups) {
         RingGroup rg;
         rg.anim = g.first;
         rg.first.assign(static_cast<size_t>(N + 2), 0);
+        g_verts.clear();
         for (int r = 1; r <= N; ++r) {
-            rg.first[static_cast<size_t>(r)] = static_cast<int>(rg.verts.size());
+            rg.first[static_cast<size_t>(r)] = static_cast<int>(all_verts.size() + g_verts.size());
             const float iso_lo = ring_thr(r, N);
             const float iso_hi = ring_thr(r - 1, N);
             for (size_t i = 0; i + 2 < g.second.size(); i += 3) {
@@ -1220,129 +1226,156 @@ bool write_ring_stages(const std::string& cache_dir,
                 const float umin = (std::min)({v0.u, v1.u, v2.u});
                 if (umax < iso_lo) continue;
                 if (r > 1 && umin >= iso_hi) continue;
+                // Fast path: triangle lies completely inside this ring (no clipping allocation)
+                if (umin >= iso_lo && (r == 1 || umax < iso_hi)) {
+                    g_verts.push_back(v0);
+                    g_verts.push_back(v1);
+                    g_verts.push_back(v2);
+                    continue;
+                }
                 std::vector<Vertex> poly{v0, v1, v2};
                 poly = clip_poly_u(poly, iso_lo, true);
                 if (r > 1 && !poly.empty()) poly = clip_poly_u(poly, iso_hi, false);
                 for (size_t j = 2; j < poly.size(); ++j) {
-                    rg.verts.push_back(poly[0]);
-                    rg.verts.push_back(poly[j - 1]);
-                    rg.verts.push_back(poly[j]);
+                    g_verts.push_back(poly[0]);
+                    g_verts.push_back(poly[j - 1]);
+                    g_verts.push_back(poly[j]);
                 }
             }
         }
-        rg.first[static_cast<size_t>(N + 1)] = static_cast<int>(rg.verts.size());
-        if (!rg.verts.empty()) rgroups.push_back(std::move(rg));
+        rg.first[static_cast<size_t>(N + 1)] = static_cast<int>(all_verts.size() + g_verts.size());
+        if (!g_verts.empty()) {
+            all_verts.insert(all_verts.end(), g_verts.begin(), g_verts.end());
+            rgroups.push_back(std::move(rg));
+        }
     }
 
-    if (rgroups.empty()) return false;
+    if (rgroups.empty() || all_verts.empty()) return false;
 
-    for (int k = 1; k <= N; ++k) {
-        char fname[1024];
-        std::snprintf(fname, sizeof(fname), "%s/%s_%02d.obj", cache_dir.c_str(), base_name.c_str(), k);
-        std::ofstream out(fname);
-        if (!out.is_open()) return false;
-        out.imbue(std::locale::classic());
-        out << "I\n800\nOBJ\n\n";
-        out << "TEXTURE " << tex_rel_path << "\n";
-        out << "TEXTURE_NORMAL " << nml_rel_path << "\n";
-        out << "NORMAL_METALNESS\n";
-        out << "GLOBAL_specular 0.20\n";
-        out << "GLOBAL_no_shadow\n";
+    char fname[1024];
+    std::snprintf(fname, sizeof(fname), "%s/%s_rings.obj", cache_dir.c_str(), base_name.c_str());
 
-        // Gather vertices/indices for rings 1..k across all groups
-        std::vector<Vertex> st_verts;
-        struct GroupBands {
-            int anim = 0;
-            int first[3] = {0, 0, 0};
-            int count[3] = {0, 0, 0};
-        };
-        std::vector<GroupBands> gbands;
-        const float f = static_cast<float>(k - 1) / static_cast<float>(N - 1);
-        const float core_cut = (zone == ZoneTex::Frost)
-            ? (0.70f + (0.52f - 0.70f) * f)   // Frost never drops below 0.52
-            : (0.55f + (0.25f - 0.55f) * f);
-        const float mid_cut    = std::min(core_cut + 0.20f, 0.95f);
-        const float fringe_cut = std::min(core_cut + 0.40f, 0.95f);
-        const float cuts[3] = {core_cut, mid_cut, fringe_cut};
+    // Buffered write via std::string + fwrite (10x faster than unbuffered std::ofstream on Windows)
+    std::string buf;
+    buf.reserve(all_verts.size() * 68 + 16384);
+    char line[256];
+    auto appendf = [&](const char* fmt, auto... args) {
+        const int n = std::snprintf(line, sizeof(line), fmt, args...);
+        if (n > 0) buf.append(line, static_cast<size_t>(n));
+    };
 
-        // Band ring ranges: core = [1, k-2], mid = [k-1, k-1], fringe = [k, k]
-        const int rlo[3] = {1, (std::max)(k - 1, 1), k};
-        const int rhi[3] = {k - 2, k - 1, k};
+    buf += "I\n800\nOBJ\n\n";
+    appendf("TEXTURE %s\nTEXTURE_NORMAL %s\n", tex_rel_path.c_str(), nml_rel_path.c_str());
+    buf += "NORMAL_METALNESS\nGLOBAL_specular 0.20\nGLOBAL_no_shadow\n";
+    appendf("POINT_COUNTS %zu 0 0 %zu\n\n", all_verts.size(), all_verts.size());
 
-        for (const RingGroup& rg : rgroups) {
-            GroupBands gb;
-            gb.anim = rg.anim;
+    for (const Vertex& v : all_verts) {
+        appendf("VT %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                v.p.x, v.p.y, v.p.z, v.n.x, v.n.y, v.n.z, v.s, v.t);
+    }
+    buf += "\n";
+
+    size_t i = 0;
+    const size_t nv = all_verts.size();
+    while (i + 10 <= nv) {
+        appendf("IDX10 %zu %zu %zu %zu %zu %zu %zu %zu %zu %zu\n",
+                i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8, i + 9);
+        i += 10;
+    }
+    while (i < nv) {
+        appendf("IDX %zu\n", i++);
+    }
+
+    buf += "\nATTR_no_shadow\n";
+    buf += "ANIM_begin\n";
+    buf += "ANIM_trans -1 0 0 1 0 0 -1 1 iceoverlay/res_x\n";
+    buf += "ANIM_trans 0 -1 0 0 1 0 -1 1 iceoverlay/res_y\n";
+    buf += "ANIM_trans 0 0 -1 0 0 1 -1 1 iceoverlay/res_z\n";
+
+    for (const RingGroup& rg : rgroups) {
+        const bool moving = rg.anim > 0 && mesh.anims;
+        if (moving) {
+            buf += "ANIM_begin\n";
+            for (const AnimOp& op : mesh.anims->chains[static_cast<size_t>(rg.anim)].ops) {
+                if (op.dref < 0) {
+                    const AnimKey ak = op.keys.front();
+                    if (op.rotate) {
+                        appendf("ANIM_rotate %.5f %.5f %.5f %.5f %.5f 0 0 none\n",
+                                op.axis.x, op.axis.y, op.axis.z, ak.a, ak.a);
+                    } else {
+                        appendf("ANIM_trans %.5f %.5f %.5f %.5f %.5f %.5f 0 0 none\n",
+                                ak.t.x, ak.t.y, ak.t.z, ak.t.x, ak.t.y, ak.t.z);
+                    }
+                    continue;
+                }
+                const std::string pname = anim_proxy_name(op.dref);
+                if (op.rotate) {
+                    appendf("ANIM_rotate_begin %.5f %.5f %.5f %s\n",
+                            op.axis.x, op.axis.y, op.axis.z, pname.c_str());
+                } else {
+                    appendf("ANIM_trans_begin %s\n", pname.c_str());
+                }
+                for (const AnimKey& ak : op.keys) {
+                    if (op.rotate) {
+                        appendf("ANIM_rotate_key %.5f %.5f\n", ak.v, ak.a);
+                    } else {
+                        appendf("ANIM_trans_key %.5f %.5f %.5f %.5f\n", ak.v, ak.t.x, ak.t.y, ak.t.z);
+                    }
+                }
+                if (op.loop != 0.0f) appendf("ANIM_keyframe_loop %.5f\n", op.loop);
+                buf += op.rotate ? "ANIM_rotate_end\n" : "ANIM_trans_end\n";
+            }
+        }
+
+        // Emit N stage visibility blocks for this animation group.
+        // Stage k draws rings 1..k grouped into 3 disjoint ATTR_no_blend bands (core / mid / fringe).
+        for (int k = 1; k <= N; ++k) {
+            const float lo = (static_cast<float>(k) - 0.5f) / static_cast<float>(N);
+            const float hi = (k == N) ? 1000.0f : (static_cast<float>(k) + 0.5f) / static_cast<float>(N);
+            const float f = static_cast<float>(k - 1) / static_cast<float>(N - 1);
+            const float core_cut = (zone == ZoneTex::Frost)
+                ? (0.70f + (0.52f - 0.70f) * f)   // Frost never drops below 0.52
+                : (0.55f + (0.25f - 0.55f) * f);
+            const float mid_cut    = std::min(core_cut + 0.20f, 0.95f);
+            const float fringe_cut = std::min(core_cut + 0.40f, 0.95f);
+            const float cuts[3] = {core_cut, mid_cut, fringe_cut};
+            const int rlo[3] = {1, (std::max)(k - 1, 1), k};
+            const int rhi[3] = {k - 2, k - 1, k};
+
+            bool any = false;
             for (int b = 0; b < 3; ++b) {
                 if (rhi[b] < rlo[b] || rlo[b] > k) continue;
                 const int s0 = rg.first[static_cast<size_t>(rlo[b])];
                 const int s1 = rg.first[static_cast<size_t>(rhi[b] + 1)];
-                if (s1 <= s0) continue;
-                gb.first[b] = static_cast<int>(st_verts.size());
-                gb.count[b] = s1 - s0;
-                st_verts.insert(st_verts.end(), rg.verts.begin() + s0, rg.verts.begin() + s1);
+                if (s1 > s0) { any = true; break; }
             }
-            if (gb.count[0] + gb.count[1] + gb.count[2] > 0) gbands.push_back(gb);
+            if (!any) continue;
+
+            buf += "ANIM_begin\n";
+            appendf("ANIM_hide -1000 %.4f iceoverlay/stage_level\n", lo);
+            appendf("ANIM_hide %.4f 1000 iceoverlay/stage_level\n", hi);
+            for (int b = 0; b < 3; ++b) {
+                if (rhi[b] < rlo[b] || rlo[b] > k) continue;
+                const int s0 = rg.first[static_cast<size_t>(rlo[b])];
+                const int s1 = rg.first[static_cast<size_t>(rhi[b] + 1)];
+                if (s1 > s0) {
+                    appendf("ATTR_no_blend %.3f\nTRIS %d %d\n", cuts[b], s0, s1 - s0);
+                }
+            }
+            buf += "ANIM_end\n";
         }
 
-        out << "POINT_COUNTS " << st_verts.size() << " 0 0 " << st_verts.size() << "\n\n";
-        out << std::fixed << std::setprecision(4);
-        for (const Vertex& v : st_verts) {
-            out << "VT " << v.p.x << ' ' << v.p.y << ' ' << v.p.z << ' '
-                << v.n.x << ' ' << v.n.y << ' ' << v.n.z << ' '
-                << v.s << ' ' << v.t << '\n';
-        }
-        out << '\n';
-        size_t i = 0;
-        while (i + 10 <= st_verts.size()) {
-            out << "IDX10";
-            for (int m = 0; m < 10; ++m) out << ' ' << (i + static_cast<size_t>(m));
-            out << '\n';
-            i += 10;
-        }
-        while (i < st_verts.size()) out << "IDX " << i++ << '\n';
-
-        if (!gbands.empty()) {
-            out << "\nATTR_no_shadow\n";
-            out << std::fixed << std::setprecision(5);
-            auto vec = [&](const Vec3& v) { out << v.x << ' ' << v.y << ' ' << v.z; };
-            out << "ANIM_begin\n";
-            out << "ANIM_trans -1 0 0 1 0 0 -1 1 iceoverlay/res_x\n";
-            out << "ANIM_trans 0 -1 0 0 1 0 -1 1 iceoverlay/res_y\n";
-            out << "ANIM_trans 0 0 -1 0 0 1 -1 1 iceoverlay/res_z\n";
-            for (const GroupBands& gb : gbands) {
-                const bool moving = gb.anim > 0 && mesh.anims;
-                if (moving) {
-                    out << "ANIM_begin\n";
-                    for (const AnimOp& op : mesh.anims->chains[static_cast<size_t>(gb.anim)].ops) {
-                        if (op.dref < 0) {
-                            const AnimKey ak = op.keys.front();
-                            if (op.rotate) { out << "ANIM_rotate "; vec(op.axis); out << ' ' << ak.a << ' ' << ak.a << " 0 0 none\n"; }
-                            else { out << "ANIM_trans "; vec(ak.t); out << ' '; vec(ak.t); out << " 0 0 none\n"; }
-                            continue;
-                        }
-                        if (op.rotate) { out << "ANIM_rotate_begin "; vec(op.axis); out << ' ' << anim_proxy_name(op.dref) << '\n'; }
-                        else out << "ANIM_trans_begin " << anim_proxy_name(op.dref) << '\n';
-                        for (const AnimKey& ak : op.keys) {
-                            if (op.rotate) out << "ANIM_rotate_key " << ak.v << ' ' << ak.a << '\n';
-                            else { out << "ANIM_trans_key " << ak.v << ' '; vec(ak.t); out << '\n'; }
-                        }
-                        if (op.loop != 0.0f) out << "ANIM_keyframe_loop " << op.loop << '\n';
-                        out << (op.rotate ? "ANIM_rotate_end\n" : "ANIM_trans_end\n");
-                    }
-                }
-                for (int b = 0; b < 3; ++b) {
-                    if (gb.count[b] > 0) {
-                        out << "ATTR_no_blend " << std::fixed << std::setprecision(3) << cuts[b] << '\n';
-                        out << "TRIS " << gb.first[b] << ' ' << gb.count[b] << '\n';
-                    }
-                }
-                if (moving) out << "ANIM_end\n";
-            }
-            out << "ANIM_end\n";
-        }
-        if (!out.good()) return false;
-        out_paths.emplace_back(fname);
+        if (moving) buf += "ANIM_end\n";
     }
+    buf += "ANIM_end\n";
+
+    FILE* fp = std::fopen(fname, "wb");
+    if (!fp) return false;
+    const size_t wrote = std::fwrite(buf.data(), 1, buf.size(), fp);
+    const int rc = std::fclose(fp);
+    if (wrote != buf.size() || rc != 0) return false;
+
+    out_paths.emplace_back(fname);
     return true;
 }
 
@@ -1598,7 +1631,12 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             ground_mesh.cur_anim = ext_tris[ti].anim;
             const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
             const int dom = dominant_axis(fn);
-            subdivide(band_subdivisions(s, cfg.edge_target_m * 2.0f), [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
+            const float u0a = ground_field(s.p[0], s.n[0], cfg);
+            const float u0b = ground_field(s.p[1], s.n[1], cfg);
+            const float u0c = ground_field(s.p[2], s.n[2], cfg);
+            const bool flat_g = (std::min)({u0a, u0b, u0c}) >= 0.999f;
+            const int nsub_g = flat_g ? 1 : (std::min)(band_subdivisions(s, cfg.edge_target_m * 2.5f), 2);
+            subdivide(nsub_g, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
                 for (int k = 0; k < 3; ++k) {

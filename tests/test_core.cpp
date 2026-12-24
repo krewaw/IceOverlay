@@ -571,42 +571,48 @@ static void test_v25_rings_and_engines() {
     assert(st.ok);
     // Defect 2: without engine = ... in profile, NO wing geometry enters _engines
     assert(st.engines_tris == 0);
-    assert(st.wings_stage_paths.size() == static_cast<size_t>(cfg.stage_count));
+    assert(st.wings_stage_paths.size() == 1);  // v2.5.1: single OBJ8 per zone with ANIM_hide stages
     assert(st.ground_edge_stage_paths.empty());
 
-    // Helper: read vertex count & distinct ATTR_no_blend cutoffs from an OBJ stage file
-    auto inspect_obj = [](const std::string& path, size_t& out_tris, std::set<std::string>& out_cuts) {
-        out_tris = 0;
+    // Parse single OBJ8 as X-Plane evaluates ANIM_hide against iceoverlay/stage_level
+    auto eval_level = [&](float level, std::set<std::string>& out_cuts) -> size_t {
         out_cuts.clear();
-        std::ifstream f(path);
+        std::ifstream f(st.wings_stage_paths[0]);
         std::string tok;
+        int depth = 0;
+        std::vector<bool> hidden(16, false);
+        std::string last_cut;
+        size_t tris = 0;
         while (f >> tok) {
-            if (tok == "ATTR_no_blend") {
-                std::string c;
-                f >> c;
-                out_cuts.insert(c);
+            if (tok == "ANIM_begin") { ++depth; if (depth >= (int)hidden.size()) hidden.resize(depth + 1, false); hidden[depth] = hidden[depth - 1]; }
+            else if (tok == "ANIM_end") { if (depth > 0) --depth; }
+            else if (tok == "ANIM_hide") {
+                float a = 0, b = 0; std::string dr;
+                f >> a >> b >> dr;
+                if (dr == "iceoverlay/stage_level" && level >= a && level <= b) hidden[depth] = true;
+            } else if (tok == "ATTR_no_blend") {
+                f >> last_cut;
             } else if (tok == "TRIS") {
-                size_t first = 0, cnt = 0;
-                f >> first >> cnt;
-                out_tris += cnt / 3;
+                size_t first = 0, cnt = 0; f >> first >> cnt;
+                if (!hidden[depth]) { tris += cnt / 3; out_cuts.insert(last_cut); }
             }
         }
+        return tris;
     };
-
-    size_t prev_tris = 0;
-    size_t first_tris = 0, last_tris = 0;
+    size_t prev_tris = 0, first_tris = 0, last_tris = 0;
     std::set<std::string> last_cuts;
-    for (size_t k = 0; k < st.wings_stage_paths.size(); ++k) {
-        size_t nt = 0;
+    for (int k = 1; k <= cfg.stage_count; ++k) {
         std::set<std::string> cuts;
-        inspect_obj(st.wings_stage_paths[k], nt, cuts);
-        assert(nt >= prev_tris);   // growth is strictly monotonic
+        const size_t nt = eval_level(static_cast<float>(k) / static_cast<float>(cfg.stage_count), cuts);
+        assert(nt >= prev_tris);
         prev_tris = nt;
-        if (k == 0) first_tris = nt;
-        if (k + 1 == st.wings_stage_paths.size()) { last_tris = nt; last_cuts = cuts; }
+        if (k == 1) first_tris = nt;
+        if (k == cfg.stage_count) { last_tris = nt; last_cuts = cuts; }
     }
     assert(last_tris > first_tris);       // ice actually expands from stage 1 to stage 16!
     assert(last_cuts.size() >= 2);        // core / mid / fringe bands present!
+    std::set<std::string> zero_cuts;
+    assert(eval_level(0.0f, zero_cuts) == 0);  // level=0 hides all stages!
 
     // Verify ground frost cutoff never drops below 0.52
     for (const std::string& gp : st.ground_stage_paths) {
@@ -712,8 +718,8 @@ int main() {
     assert(stats.ground_frost_tris >= 1);
 
     // 16 stages per zone, one shared texture, only the cutoff differs
-    assert(stats.exterior_stage_paths.size() == 16);
-    assert(stats.ground_stage_paths.size() == 16);
+    assert(stats.exterior_stage_paths.size() == 1);
+    assert(stats.ground_stage_paths.size() == 1);
     assert(!stats.report_path.empty());
     std::string first = read_file(stats.exterior_stage_paths.front());
     std::string last  = read_file(stats.exterior_stage_paths.back());

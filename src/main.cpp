@@ -1,4 +1,4 @@
-// IceOverlay v2.5 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.5.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -148,6 +148,7 @@ struct StageSet {
             hide_all();
             active_idx = idx;
         }
+        if (g_res_idx > 0) g_anim_values[g_res_idx - 1] = level;  // per-zone iceoverlay/stage_level
         if (insts[idx]) XPLMInstanceSetPosition(insts[idx], &di, g_anim_values);
     }
 };
@@ -668,7 +669,7 @@ float flight_loop_cb(float elapsed, float, int, void*) {
         g_anim_values[g_res_idx + 2] = res_body.z;
     }
 
-    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.5.
+    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.5.1.
     (void)g_res_log_timer;
 
     read_anim_values(dt);
@@ -892,7 +893,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.5 started. Dir: " + g_plugin_dir);
+    log_msg("v2.5.1 started. Dir: " + g_plugin_dir);
     return 1;
 }
 
