@@ -40,13 +40,12 @@ struct Model {
     bool  zone_enabled[kZones] = {true, true, true};
     int   nudge_step_idx = 1;                     // index into nudge_steps_m
     float ui_scale = 1.0f;                        // 0.75 .. 2.0
-    int   glass_style = 0;                        // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px
     bool  glass_double_sided = true;              // show window frost from inside cockpit
 
     // ---- read-only for the UI -----------------------------------------------------------
     float live[kZones] = {0.f, 0.f, 0.f};         // current animated level (0..1)
     WeatherView wx;
-    std::string version = "2.3";
+    std::string version = "2.4";
     std::string aircraft_id;
     std::string profile_text;                     // e.g. "b738.ini" or "auto defaults"
     float cg_y_m = 0.f, cg_z_m = 0.f;
@@ -60,6 +59,7 @@ struct Model {
     bool  build_busy = false;                     // rebuild pending/running
     float build_countdown_s = 0.f;                // > 0: automatic rebuild scheduled in N seconds
     bool  suggest_autofit = false;                // first load of this model: show the Auto-Fit banner
+    bool  has_cache = false;                      // false = new/unbuilt aircraft: show full-window warning
     std::string status_line;                      // last status message (one line)
     float nudge_steps_m[4] = {0.25f, 0.05f, 0.01f, 0.002f};
 };

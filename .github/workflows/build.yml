@@ -39,17 +39,18 @@ jobs:
           with open('CHANGELOG.md', 'r', encoding='utf-8') as f:
               text = f.read()
           m = re.search(rf'^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)', text, re.M | re.S)
-          notes = m.group(1).strip() if m else f'IceOverlay {tag} (see CHANGELOG.md for details).'
+          notes = m.group(1).strip() if m else f'IceOverlay {tag}.'
           with open('release_notes.md', 'w', encoding='utf-8') as out:
-              out.write(f'## IceOverlay {tag}\n\n{notes}\n')
+              out.write(f'{notes}\n')
           " "$TAG"
-      - name: Ensure GitHub Pre-release exists
+      - name: Ensure GitHub Release exists
         run: |
           TAG="${GITHUB_REF_NAME}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "IceOverlay $TAG" --notes-file release_notes.md --prerelease --draft=false
+            gh release create "$TAG" --title "IceOverlay $TAG" --notes-file release_notes.md --draft=false --latest
           else
-            gh release edit "$TAG" --notes-file release_notes.md --draft=false --prerelease
+            gh release edit "$TAG" --notes-file release_notes.md --draft=false --prerelease=false
+            gh release edit "$TAG" --latest
           fi
 
   build-plugin:
@@ -116,7 +117,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download binaries from Release, pack zip & publish pre-release
+      - name: Download binaries from Release, pack zip & publish Latest release
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p downloaded_bins pkg/IceOverlay/64 pkg/IceOverlay/cache
@@ -127,4 +128,5 @@ jobs:
           gh release upload "$TAG" "IceOverlay-${TAG}.zip" --clobber
           gh release delete-asset "$TAG" win.xpl --yes || true
           gh release delete-asset "$TAG" lin.xpl --yes || true
-          gh release edit "$TAG" --draft=false --prerelease
+          gh release edit "$TAG" --draft=false --prerelease=false
+          gh release edit "$TAG" --latest

@@ -507,21 +507,24 @@ MeshField build_mesh_field(const std::vector<Tri>& tris, int smooth_iters) {
             else if (k > second) second = k;
         }
         // Clamp single-vertex crease spikes caused by panel seams / radome lines.
-        mf.kappa[i] = std::clamp(0.5f * (best + second), 0.0f, 10.0f);
+        mf.kappa[i] = std::clamp(0.5f * (best + second), 0.0f, 4.5f);
     }
     if (smooth_iters > 0) {
         std::vector<float> tmp = mf.kappa;
-        for (size_t i = 0; i < mf.num_weld; ++i) {
-            if (mf.adj[i].empty()) continue;
-            float sum = mf.kappa[i] * 2.0f;
-            float w = 2.0f;
-            for (int j : mf.adj[i]) {
-                sum += mf.kappa[static_cast<size_t>(j)];
-                w += 1.0f;
+        const int kPasses = (std::max)(smooth_iters, 4);
+        for (int pass = 0; pass < kPasses; ++pass) {
+            for (size_t i = 0; i < mf.num_weld; ++i) {
+                if (mf.adj[i].empty()) continue;
+                float sum = mf.kappa[i] * 2.0f;
+                float w = 2.0f;
+                for (int j : mf.adj[i]) {
+                    sum += mf.kappa[static_cast<size_t>(j)];
+                    w += 1.0f;
+                }
+                tmp[i] = sum / w;
             }
-            tmp[i] = sum / w;
+            mf.kappa.swap(tmp);
         }
-        mf.kappa.swap(tmp);
     }
     return mf;
 }
@@ -537,20 +540,59 @@ struct AircraftBounds {
     float y_mid = 0.0f;
 };
 
+// Deterministic 3D value noise + fBm for organic wrap-around ice/frost edges.
+float hash3(int x, int y, int z) {
+    std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u +
+                      static_cast<std::uint32_t>(y) * 668265263u +
+                      static_cast<std::uint32_t>(z) * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return static_cast<float>((h ^ (h >> 16)) & 0xFFFFFFu) / static_cast<float>(0x1000000u);
+}
+
+float noise3(const Vec3& p) {
+    const int ix = static_cast<int>(std::floor(p.x));
+    const int iy = static_cast<int>(std::floor(p.y));
+    const int iz = static_cast<int>(std::floor(p.z));
+    const float fx = p.x - static_cast<float>(ix);
+    const float fy = p.y - static_cast<float>(iy);
+    const float fz = p.z - static_cast<float>(iz);
+    const float ux = fx * fx * (3.0f - 2.0f * fx);
+    const float uy = fy * fy * (3.0f - 2.0f * fy);
+    const float uz = fz * fz * (3.0f - 2.0f * fz);
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    const float c000 = hash3(ix, iy, iz),         c100 = hash3(ix + 1, iy, iz);
+    const float c010 = hash3(ix, iy + 1, iz),     c110 = hash3(ix + 1, iy + 1, iz);
+    const float c001 = hash3(ix, iy, iz + 1),     c101 = hash3(ix + 1, iy, iz + 1);
+    const float c011 = hash3(ix, iy + 1, iz + 1), c111 = hash3(ix + 1, iy + 1, iz + 1);
+    const float x00 = lerp(c000, c100, ux), x10 = lerp(c010, c110, ux);
+    const float x01 = lerp(c001, c101, ux), x11 = lerp(c011, c111, ux);
+    return lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz) * 2.0f - 1.0f; // -1..+1
+}
+
+float fbm3(const Vec3& p) {
+    return 0.55f * noise3(p) +
+           0.30f * noise3(mul(p, 2.07f)) +
+           0.15f * noise3(mul(p, 4.13f));
+}
+
 float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBounds& b, const BuildConfig& cfg) {
     const float wz = std::clamp(-n.z, 0.0f, 1.0f);
     const float shift = cfg.windward_keep_min - 0.22f;
+    const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
+
+    // Suppress radome / nose panel seam curvature spikes (eliminates hard white ring around nose)
+    const float nose_calm = smoothstep(0.06f, 0.16f, z_rel);
     const float k0 = 1.75f - std::clamp(cfg.curvature_boost, 0.0f, 1.0f);
-    const float sharp = smoothstep(k0, k0 + 3.2f, kappa);
-    const float u_sharp = smoothstep(0.30f + 0.4f * shift, 0.80f + 0.25f * shift, wz);
-    const float u_blunt = 0.95f * smoothstep(0.55f + 0.35f * shift, 0.94f, wz);
+    const float sharp = smoothstep(k0, k0 + 3.2f, kappa) * nose_calm;
+
+    const float u_sharp = smoothstep(0.28f + 0.4f * shift, 0.78f + 0.25f * shift, wz);
+    const float u_blunt = 0.94f * smoothstep(0.48f + 0.35f * shift, 0.92f, wz);
     float u = u_blunt + (u_sharp - u_blunt) * sharp;
 
-    // Nose cone extension: flow smoothly aft toward windshields
-    const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
-    if (z_rel < 0.14f && wz > 0.28f) {
-        const float nose_env = smoothstep(0.14f, 0.02f, z_rel);
-        const float u_nose = 0.92f * nose_env * smoothstep(0.28f + 0.3f * shift, 0.86f, wz);
+    // Smooth continuous nose cone envelope flowing aft toward cockpit windshields
+    if (z_rel < 0.15f && wz > 0.20f) {
+        const float nose_env = smoothstep(0.15f, 0.015f, z_rel);
+        const float u_nose = 0.92f * nose_env * smoothstep(0.20f + 0.3f * shift, 0.80f, wz);
         u = (std::max)(u, u_nose);
     }
 
@@ -564,6 +606,10 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
         const float elev = smoothstep(b.y_mid + 0.06f * b.span_m, b.y_mid + 0.18f * b.span_m, p.y);
         u = (std::max)(u, 0.78f * flank * elev);
     }
+
+    // Subtle organic 3D fBm breakup across transition edges
+    const float edge_band = u * (1.0f - u) * 4.0f;
+    u += fbm3(mul(p, 0.95f)) * 0.14f * edge_band;
     return std::clamp(u, 0.0f, 1.0f);
 }
 
@@ -582,10 +628,13 @@ ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b
     return ExtZone::Unheated;
 }
 
-// Where does parked frost settle? Only surfaces that look at the sky.
-float ground_field(const Vec3& n, const BuildConfig& cfg) {
+// Where does parked frost settle? Upper surfaces wrapping gracefully around curved flanks with organic breakup.
+float ground_field(const Vec3& p, const Vec3& n, const BuildConfig& cfg) {
     const float shift = cfg.ground_up_min - 0.28f;
-    return smoothstep(0.80f + 0.3f * shift, 0.975f, n.y);
+    const float base = smoothstep(0.45f + 0.30f * shift, 0.95f, n.y);
+    const float edge_band = base * (1.0f - base) * 4.0f;
+    const float breakup = fbm3(mul(p, 0.55f)) * 0.22f * edge_band;
+    return std::clamp(base + breakup, 0.0f, 1.0f);
 }
 
 // Filters candidate triangles by vertex field + prunes tiny disconnected islands.
@@ -733,7 +782,7 @@ int dominant_axis(const Vec3& v) {
 }
 
 // Texture coordinate that runs ALONG the band (perpendicular to the growth direction).
-int band_axis(const SrcTri& s, const float u[3]) {
+[[maybe_unused]] int band_axis(const SrcTri& s, const float u[3]) {
     const Vec3 e1 = sub(s.p[1], s.p[0]), e2 = sub(s.p[2], s.p[0]);
     const Vec3 iso = sub(mul(e1, u[2] - u[0]), mul(e2, u[1] - u[0]));
     if (dot(iso, iso) > 1e-8f) return dominant_axis(iso);
@@ -744,7 +793,7 @@ int band_axis(const SrcTri& s, const float u[3]) {
 constexpr float kBandT0 = 0.03f, kBandT1 = 0.97f;   // growth axis of the band textures
 
 // Vertex for a band (rime / frost edge): s along the band, t = growth field.
-Vertex band_vertex(const SrcTri& s, const Vec3& w, float u, int axis, float inv_tile, float offset) {
+[[maybe_unused]] Vertex band_vertex(const SrcTri& s, const Vec3& w, float u, int axis, float inv_tile, float offset) {
     Vertex v;
     const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
     v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
@@ -754,14 +803,16 @@ Vertex band_vertex(const SrcTri& s, const Vec3& w, float u, int axis, float inv_
     return v;
 }
 
-// Continuous world-space blended s-coordinate for rime (avoids nose mirror seam & inlet barcode stretch).
-Vertex rime_vertex(const SrcTri& s, const Vec3& w, float u, float inv_tile, float offset) {
+// True triplanar world-space UV for isotropic rime/frost (completely eliminates barcode stretching).
+Vertex triplanar_vertex(const SrcTri& s, const Vec3& w, int dom, float inv_tile, float offset) {
     Vertex v;
     const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
     v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
     v.p = add(p, mul(v.n, offset));
-    v.s = (p.x * 0.85f + p.y * 0.55f + p.z * 0.25f) * inv_tile;
-    v.t = kBandT0 + (kBandT1 - kBandT0) * std::clamp(u, 0.0f, 1.0f);
+    const int as = (dom == 0) ? 2 : 0;
+    const int at = (dom == 1) ? 2 : 1;
+    v.s = axis_of(p, as) * inv_tile;
+    v.t = axis_of(p, at) * inv_tile;
     return v;
 }
 
@@ -919,8 +970,6 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
         const float cap  = is_small_cabin ? 0.045f : (std::max)(cfg.glass_rim_max_m, 0.025f);
         const float rim = std::clamp(frac * minor, 0.018f, cap);
         const float step = (std::max)(rim / 2.5f, 0.02f);
-        const float inv_du = 1.0f / (std::max)(umax - umin, 0.05f);
-        const float inv_dv = 1.0f / (std::max)(vmax - vmin, 0.05f);
 
         std::set<std::string> seen_tris;
         for (int i : ids) {
@@ -961,7 +1010,7 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                     u[k] = std::clamp(1.0f - d / rim, 0.0f, 1.0f);
                     mid = add(mid, mul(q[k], 1.0f / 3.0f));
                 }
-                if (cfg.glass_style != 1 && (std::max)({u[0], u[1], u[2]}) <= 0.02f) return;   // clear centre
+                if ((std::max)({u[0], u[1], u[2]}) <= 0.02f) return;   // clear centre
 
                 const Seg* nearest = &outline.front();
                 float best = 1e30f;
@@ -975,14 +1024,8 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                 for (int k = 0; k < 3; ++k) {
                     v[k].n = normalize(lerp3(vn[0], vn[1], vn[2], w[k].x, w[k].y, w[k].z));
                     v[k].p = add(q[k], mul(v[k].n, offset));
-                    if (cfg.glass_style == 1) {
-                        // Planar [0..1]x[0..1] projection for radial 4-sided window masks (ice_glass_*.png)
-                        v[k].s = std::clamp((dot(q[k], au) - umin) * inv_du, 0.0f, 1.0f);
-                        v[k].t = std::clamp((dot(q[k], av) - vmin) * inv_dv, 0.0f, 1.0f);
-                    } else {
-                        v[k].s = dot(q[k], along) / 0.5f;
+                                            v[k].s = dot(q[k], along) / 0.5f;
                         v[k].t = kBandT0 + (kBandT1 - kBandT0) * u[k];
-                    }
                 }
                 out.add_tri(v[0], v[1], v[2]);
                 if (cfg.glass_double_sided) {
@@ -1317,10 +1360,12 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                     const float kk = s.kappa[0] * w[k].x + s.kappa[1] * w[k].y + s.kappa[2] * w[k].z;
                     u[k] = rime_field_at(pk, nk, kk, bounds, cfg);
                 }
-                if ((std::max)({u[0], u[1], u[2]}) < 0.03f) return;
-                dst->add_tri(rime_vertex(s, w[0], u[0], inv_tile, cfg.base_offset_m),
-                             rime_vertex(s, w[1], u[1], inv_tile, cfg.base_offset_m),
-                             rime_vertex(s, w[2], u[2], inv_tile, cfg.base_offset_m));
+                if ((std::max)({u[0], u[1], u[2]}) < 0.04f) return;
+                const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
+                const int dom = dominant_axis(fn);
+                dst->add_tri(triplanar_vertex(s, w[0], dom, inv_tile, cfg.base_offset_m),
+                             triplanar_vertex(s, w[1], dom, inv_tile, cfg.base_offset_m),
+                             triplanar_vertex(s, w[2], dom, inv_tile, cfg.base_offset_m));
             });
         }
         stats.wings_tris    = rime_wings.tris();
@@ -1334,9 +1379,9 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         else if (!stats.unheated_stage_paths.empty()) stats.exterior_stage_paths = stats.unheated_stage_paths;
         else stats.exterior_stage_paths = stats.engines_stage_paths;
 
-        // 2) Parked frost on surfaces facing the sky
+        // 2) Parked frost wrapping gracefully over upper surfaces with organic 3D fBm edge breakup
         std::vector<float> gfield(mf.num_weld, 0.0f);
-        for (size_t i = 0; i < mf.num_weld; ++i) gfield[i] = ground_field(mf.avg_n[i], cfg);
+        for (size_t i = 0; i < mf.num_weld; ++i) gfield[i] = ground_field(wpos[i], mf.avg_n[i], cfg);
         std::vector<char> gkeep = select_coherent_tris(ext_tris, mf, gfield, cfg.min_island_area_m2,
                                                        stats.pruned_gnd_tris);
         OutMesh core, edge;
@@ -1348,35 +1393,27 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
             core.cur_anim = edge.cur_anim = ext_tris[ti].anim;
             float u0[3];
-            for (int k = 0; k < 3; ++k) u0[k] = ground_field(s.n[k], cfg);
+            for (int k = 0; k < 3; ++k) u0[k] = ground_field(s.p[k], s.n[k], cfg);
             const bool flat = (std::min)({u0[0], u0[1], u0[2]}) >= 0.999f;
-            const int axis = flat ? 0 : band_axis(s, u0);
-            // triplanar projection: pick the dominant axis of the face, project on the other two
             const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
             const int dom = dominant_axis(fn);
-            const int as = (dom == 0) ? 2 : 0;
-            const int at = (dom == 1) ? 2 : 1;
-            auto planar = [&](const Vec3& w) {
-                Vertex v;
-                const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
-                v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
-                v.p = add(p, mul(v.n, goff));
-                v.s = axis_of(p, as) * inv_gnd;
-                v.t = axis_of(p, at) * inv_gnd;
-                return v;
-            };
             const int nsub = flat ? 1 : band_subdivisions(s, cfg.edge_target_m * 2.0f);
             subdivide(nsub, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
-                for (int k = 0; k < 3; ++k)
-                    u[k] = ground_field(normalize(lerp3(s.n[0], s.n[1], s.n[2], w[k].x, w[k].y, w[k].z)), cfg);
-                if ((std::min)({u[0], u[1], u[2]}) >= 0.999f) {
-                    core.add_tri(planar(w[0]), planar(w[1]), planar(w[2]));
-                } else if ((std::max)({u[0], u[1], u[2]}) >= 0.03f) {
-                    edge.add_tri(band_vertex(s, w[0], u[0], axis, inv_gnd, goff),
-                                 band_vertex(s, w[1], u[1], axis, inv_gnd, goff),
-                                 band_vertex(s, w[2], u[2], axis, inv_gnd, goff));
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3 pk = lerp3(s.p[0], s.p[1], s.p[2], w[k].x, w[k].y, w[k].z);
+                    const Vec3 nk = normalize(lerp3(s.n[0], s.n[1], s.n[2], w[k].x, w[k].y, w[k].z));
+                    u[k] = ground_field(pk, nk, cfg);
+                }
+                if ((std::min)({u[0], u[1], u[2]}) >= 0.92f) {
+                    core.add_tri(triplanar_vertex(s, w[0], dom, inv_gnd, goff),
+                                 triplanar_vertex(s, w[1], dom, inv_gnd, goff),
+                                 triplanar_vertex(s, w[2], dom, inv_gnd, goff));
+                } else if ((std::max)({u[0], u[1], u[2]}) >= 0.08f) {
+                    edge.add_tri(triplanar_vertex(s, w[0], dom, inv_gnd, goff),
+                                 triplanar_vertex(s, w[1], dom, inv_gnd, goff),
+                                 triplanar_vertex(s, w[2], dom, inv_gnd, goff));
                 }
             });
         }
@@ -1396,25 +1433,8 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         cabin.anims = cockpit.anims = anims;
         build_glass_mesh(glass_tris, winding_sign(ext_tris), cfg, cockpit_z, cabin, cockpit);
         stats.glass_tris = cabin.tris() + cockpit.tris();
-        if (cfg.glass_style == 1) {
-            const std::vector<std::string> kClassicTex = {
-                tex + "ice_glass_25.png",
-                tex + "ice_glass_50.png",
-                tex + "ice_glass_75.png",
-                tex + "ice_glass_100.png"
-            };
-            auto emit_classic = [&](const OutMesh& m, const char* suffix, std::vector<std::string>& paths) {
-                if (m.empty()) return;
-                if (write_stages(cache_dir, id + suffix, "", tex + "ice_glass_NML.png", m,
-                                 ZoneTex::Glass, 4, paths, &kClassicTex))
-                    stats.ok = true;
-            };
-            emit_classic(cabin, "_glass", stats.glass_stage_paths);
-            emit_classic(cockpit, "_cockpit", stats.cockpit_stage_paths);
-        } else {
-            emit(cabin, "_glass", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.glass_stage_paths);
-            emit(cockpit, "_cockpit", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.cockpit_stage_paths);
-        }
+        emit(cabin, "_glass", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.glass_stage_paths);
+        emit(cockpit, "_cockpit", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.cockpit_stage_paths);
     }
 
     stats.anim_drefs = anim_table.drefs;

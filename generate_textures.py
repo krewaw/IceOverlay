@@ -111,17 +111,21 @@ def growth_axis():
 
 # ---------------------------------------------------------------------------- zones
 def make_rime():
-    g = growth_axis()
-    feathers = spectral(11, 5.0, 40.0)          # rime feathers grow along the airflow
-    fingers = spectral(12, 24.0, 90.0)          # 2-3 cm tongues break up the border
-    lumps = spectral(14, 14.0, 34.0)
-    grain = spectral(13, 2.0, 8.0)
-    noise = equalize(0.50 * feathers + 0.85 * fingers + 0.35 * lumps + 0.30 * grain)
-    alpha = 0.76 * g + 0.24 * noise             # g = 0 -> at most 0.24, below the last cutoff
-    height = unit(0.6 * feathers + 0.4 * grain + 0.6 * lumps)
-    facet = np.clip(0.5 * grain + 0.4 * feathers + 0.55 * lumps, -2.0, 2.0) / 2.0 * 1.3
-    save_rgba("rime.png", ramp_colour(0.15 + 0.80 * g, facet), alpha)
-    save_nml("rime_NML.png", height, 0.10, 0.34, 6.0)
+    # Tileable in BOTH U and V (isotropic rime clusters) for triplanar world-space UV.
+    # Zero directional stretching, smooth 16-stage growth via equalized alpha.
+    c1, c2 = worley(11, 10)
+    s1, s2 = worley(12, 5)
+    clusters = (1.0 - np.clip(c1, 0, 1)) * 0.55 + (1.0 - np.clip(s1, 0, 1)) * 0.45
+    ridge = np.clip(c2 - c1, 0, 1) * 0.35 + np.clip(s2 - s1, 0, 1) * 0.25
+    lumps = spectral(14, 28.0, 28.0)
+    broad = spectral(15, 96.0, 96.0)
+    grain = spectral(13, 2.2, 2.2)
+    field = 1.15 * unit(clusters) + 0.40 * ridge + 0.38 * lumps + 0.20 * broad + 0.35 * grain
+    alpha = equalize(field)
+    height = unit(0.55 * clusters + 0.30 * lumps + 0.25 * grain)
+    facet = np.clip(0.45 * grain + 0.45 * lumps + 0.35 * ridge, -2.0, 2.0) / 2.0 * 1.25
+    save_rgba("rime.png", ramp_colour(0.22 + 0.72 * unit(clusters + 0.25 * lumps), facet), alpha)
+    save_nml("rime_NML.png", height, 0.10, 0.34, 5.0)
 
 
 def make_frost():
@@ -137,8 +141,9 @@ def make_frost():
     facet = np.clip(0.7 * grain, -1.5, 1.5) / 1.5
     colour = ramp_colour(0.25 + 0.75 * unit(seeds), facet)
     save_rgba("frost.png", colour, a)
-    g = growth_axis()
-    save_rgba("frost_edge.png", colour, a - (1.0 - g) * 0.55)
+    # Isotropic tileable edge texture (triplanar UV; spatial edge comes from 3D fBm field)
+    edge_field = equalize(0.85 * unit(seeds) * 2.0 + 0.40 * patch + 0.25 * broad + 0.45 * grain - 0.55 * f1)
+    save_rgba("frost_edge.png", colour, edge_field * 0.88)
     save_nml("frost_NML.png", height, 0.08, 0.30, 3.5)
 
 

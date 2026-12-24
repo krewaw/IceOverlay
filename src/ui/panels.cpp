@@ -240,19 +240,7 @@ void tab_settings(Model& m, Commands& c, PanelState& st) {
     }
     if (!ImGui::IsItemActive()) st.scale_edit = 0.0f;
     ImGui::Spacing();
-    ImGui::TextColored(kMuted, "Window frost textures (rebuilds cache)");
-    const ImVec2 gs(px(195), px(30));
-    if (toggle_button("Standard 1024px", m.glass_style == 0, gs) && m.glass_style != 0) {
-        m.glass_style = 0;
-        c.settings_changed = true;
-        c.rebuild = true;
-    }
-    ImGui::SameLine();
-    if (toggle_button("Classic 4-stage 512px", m.glass_style == 1, gs) && m.glass_style != 1) {
-        m.glass_style = 1;
-        c.settings_changed = true;
-        c.rebuild = true;
-    }
+    ImGui::TextColored(kMuted, "Window frost (1024px, 16 growth stages)");
     if (ImGui::Checkbox("Show window frost inside cockpit", &m.glass_double_sided)) {
         c.settings_changed = true;
         c.rebuild = true;
@@ -336,6 +324,55 @@ void draw_panels(Model& m, Commands& c, PanelState& st, float width, float heigh
     }
 
     const float footer = ImGui::GetTextLineHeightWithSpacing() + px(4);
+    if (!m.has_cache) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.14f, 0.21f, 0.98f));
+        ImGui::BeginChild("no_cache_overlay", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding);
+        const float avail_w = ImGui::GetContentRegionAvail().x;
+        const float avail_h = ImGui::GetContentRegionAvail().y;
+        ImGui::SetCursorPosY((std::max)(px(24), avail_h * 0.28f));
+
+        const char* title = "New aircraft detected — ice cache required";
+        const float tw = ImGui::CalcTextSize(title).x;
+        ImGui::SetCursorPosX((std::max)(0.0f, (avail_w - tw) * 0.5f));
+        ImGui::TextColored(kWarn, "%s", title);
+
+        ImGui::Spacing();
+        const char* desc = "Build the ice overlay cache for this aircraft before icing will appear.";
+        const float dw = ImGui::CalcTextSize(desc).x;
+        ImGui::SetCursorPosX((std::max)(0.0f, (avail_w - dw) * 0.5f));
+        ImGui::TextColored(kText, "%s", desc);
+
+        if (!m.aircraft_id.empty()) {
+            ImGui::Spacing();
+            const std::string aid = "Aircraft: " + m.aircraft_id;
+            const float aw = ImGui::CalcTextSize(aid.c_str()).x;
+            ImGui::SetCursorPosX((std::max)(0.0f, (avail_w - aw) * 0.5f));
+            ImGui::TextColored(kMuted, "%s", aid.c_str());
+        }
+
+        ImGui::Spacing();
+        ImGui::Spacing();
+        const ImVec2 btn(px(230), px(40));
+        ImGui::SetCursorPosX((std::max)(0.0f, (avail_w - btn.x) * 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.45f, 0.66f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.80f, 1.0f));
+        if (m.build_busy) {
+            ImGui::BeginDisabled();
+            ImGui::Button("Building cache...", btn);
+            ImGui::EndDisabled();
+        } else if (ImGui::Button("Build ice cache", btn)) {
+            c.rebuild = true;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::Separator();
+        if (m.build_busy) ImGui::TextColored(kWarn, "Rebuild in %.0f s...", std::ceil(m.build_countdown_s));
+        else ImGui::TextColored(kMuted, "%s", m.status_line.c_str());
+        ImGui::End();
+        return;
+    }
+
     ImGui::BeginChild("body", ImVec2(0, -footer));
     if (ImGui::BeginTabBar("tabs")) {
         static const char* names[kTabCount] = {"Effects", "Weather", "Aircraft", "Calibration", "Settings"};

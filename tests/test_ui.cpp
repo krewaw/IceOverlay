@@ -34,6 +34,16 @@ int main() {
     g_model.wx.condition = "Icing: heavy";
     g_model.suggest_autofit = true;
 
+    // Verify full-window no-cache warning overlay renders cleanly
+    g_model.has_cache = false;
+    {
+        iceui::apply_style(1.0f);
+        iceui::PanelState st0;
+        frame(st0, iceui::kBaseWidth, iceui::kBaseHeight);
+        assert(ImGui::GetDrawData()->TotalVtxCount > 100);
+    }
+    g_model.has_cache = true;
+
     for (float scale : {0.75f, 1.0f, 2.0f}) {
         iceui::apply_style(scale);
         g_model.ui_scale = scale;

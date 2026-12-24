@@ -46,7 +46,6 @@ struct BuildConfig {
     bool  skip_animated_sub   = true;    // only if animate_moving_parts is off: drop moving geometry
     bool  enable_glass_ice    = true;
     bool  glass_double_sided  = true;    // show window frost from inside the cockpit too
-    int   glass_style         = 0;       // 0 = Standard 1024px (16 stages), 1 = Classic 4-stage 512px (planar)
     int   stage_count         = kIceStages;
     bool  enable_probe        = false;
     Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};

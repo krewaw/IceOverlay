@@ -360,7 +360,7 @@ static void test_zone_proportions() {
     for (const auto* list : {&st.ground_stage_paths, &st.ground_edge_stage_paths}) {
         assert(!list->empty());
         for (const auto& v : read_vt(list->back()))
-            assert(v.n.y > 0.78f || (list == &st.ground_edge_stage_paths && v.t < 0.2f));   // transparent fringe
+            assert(v.n.y > 0.35f);  // v2.4 wraps gracefully around upper fuselage flanks with triplanar UV   // transparent fringe
     }
     assert(max_y_abs_x_below(read_vt(st.ground_stage_paths.back()), 1.0f) > 1.9f);
 }

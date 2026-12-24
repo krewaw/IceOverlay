@@ -1,4 +1,4 @@
-// IceOverlay v2.3 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.4 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -52,7 +52,6 @@ ice::SimInputs       g_last_inputs;
 float g_nudge_y = 0.0f;
 float g_nudge_z = 0.0f;
 int   g_nudge_step_idx = 1;
-int   g_glass_style = 0;
 bool  g_glass_double_sided = true;
 float g_ui_scale = 1.0f;
 
@@ -302,7 +301,7 @@ void save_settings() {
                      g_controller.ground_frost_opt ? 1 : 0,
                      g_controller.glass_ice_opt ? 1 : 0,
                      g_nudge_step_idx,
-                     g_glass_style,
+                     0, // reserved (was classic 512px glass style)
                      g_glass_double_sided ? 1 : 0);
         std::fclose(f);
     }
@@ -314,7 +313,6 @@ void load_settings() {
         const int n = std::fscanf(f, "%d %d %d %d %d %d %d %d",
                                   &scale, &manual, &e, &gr, &gl, &step, &gstyle, &gdouble);
         if (n >= 6) {
-            if (n >= 7) g_glass_style = std::clamp(gstyle, 0, 1);
             if (n >= 8) g_glass_double_sided = gdouble != 0;
             g_ui_scale = std::clamp(static_cast<float>(scale) / 100.0f, 0.75f, 2.0f);
             // the mode is deliberately not restored: every session starts in Auto Weather
@@ -397,8 +395,8 @@ void rebuild_for_current_aircraft() {
     g_last_scan = ice::scan_acf(acf);
     g_last_profile = ice::load_aircraft_profile(g_plugin_dir + "/profiles", g_last_scan.aircraft_id, acf);
     g_build_cfg = config_from_profile(g_last_profile);
-    g_build_cfg.glass_style = g_glass_style;
-    if (!g_last_profile.has_glass_double) g_build_cfg.glass_double_sided = g_glass_double_sided;
+    // User checkbox controls double-sided cockpit glass frost across all aircraft
+    g_build_cfg.glass_double_sided = g_glass_double_sided;
 
     if (!load_nudge() && g_last_profile.has_nudge_default) {
         g_nudge_y = g_last_profile.nudge_y_m;
@@ -669,14 +667,8 @@ float flight_loop_cb(float elapsed, float, int, void*) {
         g_anim_values[g_res_idx + 2] = res_body.z;
     }
 
-    g_res_log_timer += dt;
-    if (g_res_log_timer >= 1.0f) {
-        g_res_log_timer = 0.0f;
-        char rb[160];
-        std::snprintf(rb, sizeof(rb), "pos=(%.2f, %.2f, %.2f) res_body=(%.5f, %.5f, %.5f)",
-                      wx, wy, wz, res_body.x, res_body.y, res_body.z);
-        log_msg(rb);
-    }
+    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.4.
+    (void)g_res_log_timer;
 
     read_anim_values(dt);
     g_wings.update(out.wings_level, di);
@@ -715,7 +707,6 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.zone_enabled[2] = g_controller.glass_ice_opt;
     m.nudge_step_idx = g_nudge_step_idx;
     m.ui_scale = g_ui_scale;
-    m.glass_style = g_glass_style;
     m.glass_double_sided = g_glass_double_sided;
     m.live[0] = o.exterior_level;
     m.live[1] = o.ground_frost_level;
@@ -761,6 +752,7 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.build_busy = g_rebuild_in >= 0.0f;
     m.build_countdown_s = (std::max)(g_rebuild_in, 0.0f);
     m.suggest_autofit = g_suggest_autofit && g_last_stats.ok;
+    m.has_cache = g_last_stats.ok;
     m.status_line = g_status;
 }
 
@@ -787,7 +779,6 @@ void ui_apply(iceui::Model& m, iceui::Commands& c, void*) {
     g_controller.glass_ice_opt = m.zone_enabled[2];
     g_nudge_step_idx = std::clamp(m.nudge_step_idx, 0, 3);
     g_ui_scale = std::clamp(m.ui_scale, 0.75f, 2.0f);
-    g_glass_style = std::clamp(m.glass_style, 0, 1);
     g_glass_double_sided = m.glass_double_sided;
 
     if (c.all_off)  g_controller.set_all_test(0.0f);
@@ -900,7 +891,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.3 started. Dir: " + g_plugin_dir);
+    log_msg("v2.4 started. Dir: " + g_plugin_dir);
     return 1;
 }
 
