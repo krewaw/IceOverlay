@@ -24,6 +24,7 @@ struct Vertex {
     Vec3 n;
     float s = 0.0f;
     float t = 0.0f;
+    float u = 1.0f;   // growth field value (0..1), NOT written to VT; used for isoline ring clipping
 };
 
 struct Tri {
@@ -615,25 +616,39 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
 
 enum class ExtZone { Wings, Engines, Unheated };
 
+bool on_inlet_lip(const Vec3& p, const std::vector<EngineNacelle>& engines) {
+    for (const EngineNacelle& e : engines) {
+        const float dx = p.x - e.x;
+        const float dy = p.y - e.y;
+        const float r = std::sqrt(dx * dx + dy * dy);
+        if (std::fabs(p.z - e.z) < 0.60f && r > e.radius * 0.60f && r < e.radius * 1.25f)
+            return true;
+    }
+    return false;
+}
+
 ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b,
-                           float est_eng_x_min, float est_eng_x_max, float est_eng_y_max) {
+                           const std::vector<EngineNacelle>& engines) {
     const float ax = std::fabs(p.x);
     const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
     if (z_rel < 0.18f) return ExtZone::Unheated;
     if (z_rel > 0.58f && ax < 0.07f * b.span_m && p.y > b.y_mid + 0.05f * b.span_m && std::fabs(n.x) > 0.25f)
         return ExtZone::Unheated;
-    if (ax >= est_eng_x_min && ax <= est_eng_x_max && p.y <= est_eng_y_max && z_rel >= 0.22f && z_rel <= 0.62f)
+    if (!engines.empty() && on_inlet_lip(p, engines))
         return ExtZone::Engines;
     if (ax >= 0.09f * b.span_m) return ExtZone::Wings;
     return ExtZone::Unheated;
 }
 
-// Where does parked frost settle? Upper surfaces wrapping gracefully around curved flanks with organic breakup.
+// Where does parked frost settle? Upper surfaces wrapping gracefully around curved flanks
+// with two-scale position-only noise (~1.7 m and ~0.35 m) to eliminate visible tile repetition.
 float ground_field(const Vec3& p, const Vec3& n, const BuildConfig& cfg) {
     const float shift = cfg.ground_up_min - 0.28f;
     const float base = smoothstep(0.45f + 0.30f * shift, 0.95f, n.y);
+    const float macro = noise3(mul(p, 1.0f / 1.70f));   // ~1.7 m patches
+    const float micro = noise3(mul(p, 1.0f / 0.35f));   // ~0.35 m organic edge breakup
     const float edge_band = base * (1.0f - base) * 4.0f;
-    const float breakup = fbm3(mul(p, 0.55f)) * 0.22f * edge_band;
+    const float breakup = macro * 0.18f * (0.35f + 0.65f * edge_band) + micro * 0.12f * edge_band;
     return std::clamp(base + breakup, 0.0f, 1.0f);
 }
 
@@ -782,29 +797,10 @@ int dominant_axis(const Vec3& v) {
 }
 
 // Texture coordinate that runs ALONG the band (perpendicular to the growth direction).
-[[maybe_unused]] int band_axis(const SrcTri& s, const float u[3]) {
-    const Vec3 e1 = sub(s.p[1], s.p[0]), e2 = sub(s.p[2], s.p[0]);
-    const Vec3 iso = sub(mul(e1, u[2] - u[0]), mul(e2, u[1] - u[0]));
-    if (dot(iso, iso) > 1e-8f) return dominant_axis(iso);
-    const Vec3 fn = cross(e1, e2);
-    return dominant_axis(fn) == 0 ? 1 : 0;
-}
-
-constexpr float kBandT0 = 0.03f, kBandT1 = 0.97f;   // growth axis of the band textures
-
-// Vertex for a band (rime / frost edge): s along the band, t = growth field.
-[[maybe_unused]] Vertex band_vertex(const SrcTri& s, const Vec3& w, float u, int axis, float inv_tile, float offset) {
-    Vertex v;
-    const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
-    v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
-    v.p = add(p, mul(v.n, offset));
-    v.s = axis_of(p, axis) * inv_tile;
-    v.t = kBandT0 + (kBandT1 - kBandT0) * std::clamp(u, 0.0f, 1.0f);
-    return v;
-}
+constexpr float kBandT0 = 0.03f, kBandT1 = 0.97f;   // used by glass window rim gradient
 
 // True triplanar world-space UV for isotropic rime/frost (completely eliminates barcode stretching).
-Vertex triplanar_vertex(const SrcTri& s, const Vec3& w, int dom, float inv_tile, float offset) {
+Vertex triplanar_vertex(const SrcTri& s, const Vec3& w, float u, int dom, float inv_tile, float offset) {
     Vertex v;
     const Vec3 p = lerp3(s.p[0], s.p[1], s.p[2], w.x, w.y, w.z);
     v.n = normalize(lerp3(s.n[0], s.n[1], s.n[2], w.x, w.y, w.z));
@@ -813,6 +809,7 @@ Vertex triplanar_vertex(const SrcTri& s, const Vec3& w, int dom, float inv_tile,
     const int at = (dom == 1) ? 2 : 1;
     v.s = axis_of(p, as) * inv_tile;
     v.t = axis_of(p, at) * inv_tile;
+    v.u = std::clamp(u, 0.0f, 1.0f);
     return v;
 }
 
@@ -1141,6 +1138,214 @@ bool write_stages(const std::string& cache_dir,
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Geometry-based growth via isoline ring clipping (16 non-overlapping rings, 3 ATTR_no_blend bands)
+// ---------------------------------------------------------------------------------------------
+constexpr float kRingMax = 0.95f;
+constexpr float kRingMin = 0.15f;
+
+float ring_thr(int k, int N) {
+    if (N <= 1) return kRingMin;
+    const float f = static_cast<float>(k - 1) / static_cast<float>(N - 1);
+    return kRingMax + (kRingMin - kRingMax) * f;
+}
+
+Vertex lerp_vertex(const Vertex& a, const Vertex& b, float t) {
+    Vertex v;
+    v.p = add(a.p, mul(sub(b.p, a.p), t));
+    v.n = normalize(add(a.n, mul(sub(b.n, a.n), t)));
+    v.s = a.s + (b.s - a.s) * t;
+    v.t = a.t + (b.t - a.t) * t;
+    v.u = a.u + (b.u - a.u) * t;
+    return v;
+}
+
+// Clips convex polygon against u >= iso (above=true) or u < iso (above=false).
+// Always interpolates from smaller u to larger u so shared neighbor edges match bit-for-bit.
+std::vector<Vertex> clip_poly_u(const std::vector<Vertex>& in, float iso, bool above) {
+    std::vector<Vertex> out;
+    out.reserve(in.size() + 2);
+    const size_t n = in.size();
+    for (size_t i = 0; i < n; ++i) {
+        const Vertex& a = in[i];
+        const Vertex& b = in[(i + 1) % n];
+        const bool ia = (a.u >= iso) == above;
+        const bool ib = (b.u >= iso) == above;
+        if (ia) out.push_back(a);
+        if (ia != ib) {
+            const Vertex& lo = (a.u < b.u) ? a : b;
+            const Vertex& hi = (a.u < b.u) ? b : a;
+            const float denom = hi.u - lo.u;
+            const float t = (denom > 1e-7f) ? std::clamp((iso - lo.u) / denom, 0.0f, 1.0f) : 0.0f;
+            out.push_back(lerp_vertex(lo, hi, t));
+        }
+    }
+    return out;
+}
+
+bool write_ring_stages(const std::string& cache_dir,
+                       const std::string& base_name,
+                       const std::string& tex_rel_path,
+                       const std::string& nml_rel_path,
+                       const OutMesh& mesh,
+                       ZoneTex zone,
+                       int num_stages,
+                       std::vector<std::string>& out_paths) {
+    out_paths.clear();
+    if (mesh.empty()) return false;
+    const int N = std::clamp(num_stages, 2, 32);
+
+    // Pre-slice every animation group into N non-overlapping rings (r = 1..N) once.
+    // Ring r holds triangles where thr(r) <= u < thr(r-1).
+    struct RingGroup {
+        int anim = 0;
+        std::vector<Vertex> verts;
+        std::vector<int> first;   // size N+2; ring r = [first[r], first[r+1])
+    };
+    std::vector<RingGroup> rgroups;
+    rgroups.reserve(mesh.groups.size());
+    for (const auto& g : mesh.groups) {
+        RingGroup rg;
+        rg.anim = g.first;
+        rg.first.assign(static_cast<size_t>(N + 2), 0);
+        for (int r = 1; r <= N; ++r) {
+            rg.first[static_cast<size_t>(r)] = static_cast<int>(rg.verts.size());
+            const float iso_lo = ring_thr(r, N);
+            const float iso_hi = ring_thr(r - 1, N);
+            for (size_t i = 0; i + 2 < g.second.size(); i += 3) {
+                const Vertex& v0 = mesh.verts[static_cast<size_t>(g.second[i])];
+                const Vertex& v1 = mesh.verts[static_cast<size_t>(g.second[i + 1])];
+                const Vertex& v2 = mesh.verts[static_cast<size_t>(g.second[i + 2])];
+                const float umax = (std::max)({v0.u, v1.u, v2.u});
+                const float umin = (std::min)({v0.u, v1.u, v2.u});
+                if (umax < iso_lo) continue;
+                if (r > 1 && umin >= iso_hi) continue;
+                std::vector<Vertex> poly{v0, v1, v2};
+                poly = clip_poly_u(poly, iso_lo, true);
+                if (r > 1 && !poly.empty()) poly = clip_poly_u(poly, iso_hi, false);
+                for (size_t j = 2; j < poly.size(); ++j) {
+                    rg.verts.push_back(poly[0]);
+                    rg.verts.push_back(poly[j - 1]);
+                    rg.verts.push_back(poly[j]);
+                }
+            }
+        }
+        rg.first[static_cast<size_t>(N + 1)] = static_cast<int>(rg.verts.size());
+        if (!rg.verts.empty()) rgroups.push_back(std::move(rg));
+    }
+
+    if (rgroups.empty()) return false;
+
+    for (int k = 1; k <= N; ++k) {
+        char fname[1024];
+        std::snprintf(fname, sizeof(fname), "%s/%s_%02d.obj", cache_dir.c_str(), base_name.c_str(), k);
+        std::ofstream out(fname);
+        if (!out.is_open()) return false;
+        out.imbue(std::locale::classic());
+        out << "I\n800\nOBJ\n\n";
+        out << "TEXTURE " << tex_rel_path << "\n";
+        out << "TEXTURE_NORMAL " << nml_rel_path << "\n";
+        out << "NORMAL_METALNESS\n";
+        out << "GLOBAL_specular 0.20\n";
+        out << "GLOBAL_no_shadow\n";
+
+        // Gather vertices/indices for rings 1..k across all groups
+        std::vector<Vertex> st_verts;
+        struct GroupBands {
+            int anim = 0;
+            int first[3] = {0, 0, 0};
+            int count[3] = {0, 0, 0};
+        };
+        std::vector<GroupBands> gbands;
+        const float f = static_cast<float>(k - 1) / static_cast<float>(N - 1);
+        const float core_cut = (zone == ZoneTex::Frost)
+            ? (0.70f + (0.52f - 0.70f) * f)   // Frost never drops below 0.52
+            : (0.55f + (0.25f - 0.55f) * f);
+        const float mid_cut    = std::min(core_cut + 0.20f, 0.95f);
+        const float fringe_cut = std::min(core_cut + 0.40f, 0.95f);
+        const float cuts[3] = {core_cut, mid_cut, fringe_cut};
+
+        // Band ring ranges: core = [1, k-2], mid = [k-1, k-1], fringe = [k, k]
+        const int rlo[3] = {1, (std::max)(k - 1, 1), k};
+        const int rhi[3] = {k - 2, k - 1, k};
+
+        for (const RingGroup& rg : rgroups) {
+            GroupBands gb;
+            gb.anim = rg.anim;
+            for (int b = 0; b < 3; ++b) {
+                if (rhi[b] < rlo[b] || rlo[b] > k) continue;
+                const int s0 = rg.first[static_cast<size_t>(rlo[b])];
+                const int s1 = rg.first[static_cast<size_t>(rhi[b] + 1)];
+                if (s1 <= s0) continue;
+                gb.first[b] = static_cast<int>(st_verts.size());
+                gb.count[b] = s1 - s0;
+                st_verts.insert(st_verts.end(), rg.verts.begin() + s0, rg.verts.begin() + s1);
+            }
+            if (gb.count[0] + gb.count[1] + gb.count[2] > 0) gbands.push_back(gb);
+        }
+
+        out << "POINT_COUNTS " << st_verts.size() << " 0 0 " << st_verts.size() << "\n\n";
+        out << std::fixed << std::setprecision(4);
+        for (const Vertex& v : st_verts) {
+            out << "VT " << v.p.x << ' ' << v.p.y << ' ' << v.p.z << ' '
+                << v.n.x << ' ' << v.n.y << ' ' << v.n.z << ' '
+                << v.s << ' ' << v.t << '\n';
+        }
+        out << '\n';
+        size_t i = 0;
+        while (i + 10 <= st_verts.size()) {
+            out << "IDX10";
+            for (int m = 0; m < 10; ++m) out << ' ' << (i + static_cast<size_t>(m));
+            out << '\n';
+            i += 10;
+        }
+        while (i < st_verts.size()) out << "IDX " << i++ << '\n';
+
+        if (!gbands.empty()) {
+            out << "\nATTR_no_shadow\n";
+            out << std::fixed << std::setprecision(5);
+            auto vec = [&](const Vec3& v) { out << v.x << ' ' << v.y << ' ' << v.z; };
+            out << "ANIM_begin\n";
+            out << "ANIM_trans -1 0 0 1 0 0 -1 1 iceoverlay/res_x\n";
+            out << "ANIM_trans 0 -1 0 0 1 0 -1 1 iceoverlay/res_y\n";
+            out << "ANIM_trans 0 0 -1 0 0 1 -1 1 iceoverlay/res_z\n";
+            for (const GroupBands& gb : gbands) {
+                const bool moving = gb.anim > 0 && mesh.anims;
+                if (moving) {
+                    out << "ANIM_begin\n";
+                    for (const AnimOp& op : mesh.anims->chains[static_cast<size_t>(gb.anim)].ops) {
+                        if (op.dref < 0) {
+                            const AnimKey ak = op.keys.front();
+                            if (op.rotate) { out << "ANIM_rotate "; vec(op.axis); out << ' ' << ak.a << ' ' << ak.a << " 0 0 none\n"; }
+                            else { out << "ANIM_trans "; vec(ak.t); out << ' '; vec(ak.t); out << " 0 0 none\n"; }
+                            continue;
+                        }
+                        if (op.rotate) { out << "ANIM_rotate_begin "; vec(op.axis); out << ' ' << anim_proxy_name(op.dref) << '\n'; }
+                        else out << "ANIM_trans_begin " << anim_proxy_name(op.dref) << '\n';
+                        for (const AnimKey& ak : op.keys) {
+                            if (op.rotate) out << "ANIM_rotate_key " << ak.v << ' ' << ak.a << '\n';
+                            else { out << "ANIM_trans_key " << ak.v << ' '; vec(ak.t); out << '\n'; }
+                        }
+                        if (op.loop != 0.0f) out << "ANIM_keyframe_loop " << op.loop << '\n';
+                        out << (op.rotate ? "ANIM_rotate_end\n" : "ANIM_trans_end\n");
+                    }
+                }
+                for (int b = 0; b < 3; ++b) {
+                    if (gb.count[b] > 0) {
+                        out << "ATTR_no_blend " << std::fixed << std::setprecision(3) << cuts[b] << '\n';
+                        out << "TRIS " << gb.first[b] << ' ' << gb.count[b] << '\n';
+                    }
+                }
+                if (moving) out << "ANIM_end\n";
+            }
+            out << "ANIM_end\n";
+        }
+        if (!out.good()) return false;
+        out_paths.emplace_back(fname);
+    }
+    return true;
+}
+
 // Compact cylindrical ice detector probe
 void build_ice_probe_mesh(const Vec3& base, OutMesh& out) {
     constexpr int kSeg = 12;
@@ -1286,7 +1491,10 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     auto emit = [&](const OutMesh& m, const char* suffix, const char* png, const char* nml,
                     ZoneTex zone, std::vector<std::string>& paths) {
         if (m.empty()) return;
-        if (write_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone, stages, paths)) stats.ok = true;
+        const bool ok = (zone == ZoneTex::Glass)
+            ? write_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone, stages, paths)
+            : write_ring_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone, stages, paths);
+        if (ok) stats.ok = true;
     };
 
     if (!ext_tris.empty()) {
@@ -1335,10 +1543,6 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             field[i] = rime_field_at(wpos[i], mf.avg_n[i], mf.kappa[i], bounds, cfg);
         std::vector<char> keep = select_coherent_tris(ext_tris, mf, field, cfg.min_island_area_m2,
                                                       stats.pruned_ext_tris);
-        const float eng_x_min = 0.09f * bounds.span_m;
-        const float eng_x_max = 0.28f * bounds.span_m;
-        const float eng_y_max = bounds.y_mid - 0.01f * bounds.span_m;
-
         OutMesh rime_wings, rime_engines, rime_unheated;
         rime_wings.anims = rime_engines.anims = rime_unheated.anims = anims;
         const float inv_tile = 1.0f / (std::max)(cfg.tile_scale_m, 0.2f);
@@ -1347,10 +1551,12 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
             const Vec3 cen = mul(add(add(s.p[0], s.p[1]), s.p[2]), 1.0f / 3.0f);
             const Vec3 cn  = normalize(add(add(s.n[0], s.n[1]), s.n[2]));
-            const ExtZone z = classify_rime_zone(cen, cn, bounds, eng_x_min, eng_x_max, eng_y_max);
+            const ExtZone z = classify_rime_zone(cen, cn, bounds, cfg.engines);
             OutMesh* dst = (z == ExtZone::Wings) ? &rime_wings :
                            (z == ExtZone::Engines) ? &rime_engines : &rime_unheated;
             dst->cur_anim = ext_tris[ti].anim;
+            const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
+            const int dom = dominant_axis(fn);
             subdivide(band_subdivisions(s, cfg.edge_target_m), [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
@@ -1360,12 +1566,10 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                     const float kk = s.kappa[0] * w[k].x + s.kappa[1] * w[k].y + s.kappa[2] * w[k].z;
                     u[k] = rime_field_at(pk, nk, kk, bounds, cfg);
                 }
-                if ((std::max)({u[0], u[1], u[2]}) < 0.04f) return;
-                const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
-                const int dom = dominant_axis(fn);
-                dst->add_tri(triplanar_vertex(s, w[0], dom, inv_tile, cfg.base_offset_m),
-                             triplanar_vertex(s, w[1], dom, inv_tile, cfg.base_offset_m),
-                             triplanar_vertex(s, w[2], dom, inv_tile, cfg.base_offset_m));
+                if ((std::max)({u[0], u[1], u[2]}) < kRingMin) return;
+                dst->add_tri(triplanar_vertex(s, w[0], u[0], dom, inv_tile, cfg.base_offset_m),
+                             triplanar_vertex(s, w[1], u[1], dom, inv_tile, cfg.base_offset_m),
+                             triplanar_vertex(s, w[2], u[2], dom, inv_tile, cfg.base_offset_m));
             });
         }
         stats.wings_tris    = rime_wings.tris();
@@ -1384,21 +1588,17 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         for (size_t i = 0; i < mf.num_weld; ++i) gfield[i] = ground_field(wpos[i], mf.avg_n[i], cfg);
         std::vector<char> gkeep = select_coherent_tris(ext_tris, mf, gfield, cfg.min_island_area_m2,
                                                        stats.pruned_gnd_tris);
-        OutMesh core, edge;
-        core.anims = edge.anims = anims;
+        OutMesh ground_mesh;
+        ground_mesh.anims = anims;
         const float inv_gnd = 1.0f / (std::max)(cfg.ground_tile_scale_m, 1.0f);
         const float goff = cfg.base_offset_m * 0.85f;
         for (size_t ti = 0; ti < ext_tris.size(); ++ti) {
             if (!gkeep[ti]) continue;
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
-            core.cur_anim = edge.cur_anim = ext_tris[ti].anim;
-            float u0[3];
-            for (int k = 0; k < 3; ++k) u0[k] = ground_field(s.p[k], s.n[k], cfg);
-            const bool flat = (std::min)({u0[0], u0[1], u0[2]}) >= 0.999f;
+            ground_mesh.cur_anim = ext_tris[ti].anim;
             const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
             const int dom = dominant_axis(fn);
-            const int nsub = flat ? 1 : band_subdivisions(s, cfg.edge_target_m * 2.0f);
-            subdivide(nsub, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
+            subdivide(band_subdivisions(s, cfg.edge_target_m * 2.0f), [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
                 for (int k = 0; k < 3; ++k) {
@@ -1406,20 +1606,15 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                     const Vec3 nk = normalize(lerp3(s.n[0], s.n[1], s.n[2], w[k].x, w[k].y, w[k].z));
                     u[k] = ground_field(pk, nk, cfg);
                 }
-                if ((std::min)({u[0], u[1], u[2]}) >= 0.92f) {
-                    core.add_tri(triplanar_vertex(s, w[0], dom, inv_gnd, goff),
-                                 triplanar_vertex(s, w[1], dom, inv_gnd, goff),
-                                 triplanar_vertex(s, w[2], dom, inv_gnd, goff));
-                } else if ((std::max)({u[0], u[1], u[2]}) >= 0.08f) {
-                    edge.add_tri(triplanar_vertex(s, w[0], dom, inv_gnd, goff),
-                                 triplanar_vertex(s, w[1], dom, inv_gnd, goff),
-                                 triplanar_vertex(s, w[2], dom, inv_gnd, goff));
-                }
+                if ((std::max)({u[0], u[1], u[2]}) < kRingMin) return;
+                ground_mesh.add_tri(triplanar_vertex(s, w[0], u[0], dom, inv_gnd, goff),
+                                    triplanar_vertex(s, w[1], u[1], dom, inv_gnd, goff),
+                                    triplanar_vertex(s, w[2], u[2], dom, inv_gnd, goff));
             });
         }
-        stats.ground_frost_tris = core.tris() + edge.tris();
-        emit(core, "_ground", "frost.png", "frost_NML.png", ZoneTex::Frost, stats.ground_stage_paths);
-        emit(edge, "_gedge", "frost_edge.png", "frost_NML.png", ZoneTex::Frost, stats.ground_edge_stage_paths);
+        stats.ground_frost_tris = ground_mesh.tris();
+        emit(ground_mesh, "_ground", "frost.png", "frost_NML.png", ZoneTex::Frost, stats.ground_stage_paths);
+        stats.ground_edge_stage_paths.clear();
     }
 
     if (!glass_tris.empty()) {

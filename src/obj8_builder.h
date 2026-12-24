@@ -47,6 +47,7 @@ struct BuildConfig {
     bool  enable_glass_ice    = true;
     bool  glass_double_sided  = true;    // show window frost from inside the cockpit too
     int   stage_count         = kIceStages;
+    std::vector<EngineNacelle> engines;  // explicit inlet lips; empty -> all wing/tail go to Wings
     bool  enable_probe        = false;
     Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};
 };

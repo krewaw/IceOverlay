@@ -94,6 +94,15 @@ void merge_ini_file(const std::string& path, AircraftProfile& prof) {
         } else if (key == "glass_double_sided") {
             bool b = false;
             if (parse_bool(val, b)) { prof.glass_double = b; prof.has_glass_double = true; }
+        } else if (key == "engine") {
+            std::string tval = val;
+            std::replace(tval.begin(), tval.end(), ',', ' ');
+            std::istringstream iss(tval);
+            iss.imbue(std::locale::classic());
+            EngineNacelle en;
+            if (iss >> en.x >> en.y >> en.z >> en.radius && en.radius > 0.05f) {
+                prof.engines.push_back(en);
+            }
         } else if (key == "probe_pos") {
             std::string t = val;
             std::replace(t.begin(), t.end(), ',', ' ');

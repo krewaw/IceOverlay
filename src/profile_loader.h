@@ -4,6 +4,13 @@
 
 namespace ice {
 
+struct EngineNacelle {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float radius = 1.0f;
+};
+
 struct AircraftProfile {
     bool loaded_any = false;
     std::vector<std::string> applied_files;
@@ -20,6 +27,8 @@ struct AircraftProfile {
     bool  has_nudge_default    = false; float nudge_y_m        = 0.0f; float nudge_z_m = 0.0f;
 
     // Optional Ice Detection Probe position (x, y, z metres in aircraft frame relative to CG)
+    std::vector<EngineNacelle> engines;  // optional: engine = x y z radius (CG-relative m)
+
     bool  has_probe_pos        = false;
     float probe_x_m            = 0.0f;
     float probe_y_m            = 0.0f;

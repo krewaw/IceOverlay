@@ -1,4 +1,4 @@
-// IceOverlay v2.4 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.5 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -335,6 +335,7 @@ ice::BuildConfig config_from_profile(const ice::AircraftProfile& p) {
     if (p.has_curvature_boost) cfg.curvature_boost     = p.curvature_boost;
     if (p.has_enable_glass)    cfg.enable_glass_ice    = p.enable_glass;
     if (p.has_glass_double)    cfg.glass_double_sided  = p.glass_double;
+    cfg.engines = p.engines;
     if (p.has_probe_pos) {
         cfg.enable_probe = true;
         cfg.probe_pos_m  = {p.probe_x_m, p.probe_y_m, p.probe_z_m};
@@ -667,7 +668,7 @@ float flight_loop_cb(float elapsed, float, int, void*) {
         g_anim_values[g_res_idx + 2] = res_body.z;
     }
 
-    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.4.
+    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.5.
     (void)g_res_log_timer;
 
     read_anim_values(dt);
@@ -891,7 +892,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.4 started. Dir: " + g_plugin_dir);
+    log_msg("v2.5 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

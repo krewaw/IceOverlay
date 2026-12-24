@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.5
+- **Geometry-based ice growth (ring clipping)**: replaced whole-triangle culling with exact isoline slicing into 16 non-overlapping rings and 3 disjoint `ATTR_no_blend` bands (core / mid / fringe). Restores smooth expanding ice growth across all 16 stages with zero stair-stepping and zero UV barcode streaks.
+- **Anti-repetition ground frost**: added 2-scale position-only noise (~1.7 m and ~0.35 m) to ground frost and merged `_ground` + `_gedge` into one single ring-clipped zone (saves 16 loaded objects, frost cutoff floor >= 0.52).
+- **Explicit engine nacelles**: replaced the hardcoded 9–28% span engine box in `classify_rime_zone()` with optional `engine = x y z radius` entries in aircraft `.ini` profiles so low-wing roots stay in `_wings`.
+- **Expanded verification**: added ring-growth monotonicity, distinct `ATTR_no_blend` band check, and empty-engines-without-profile checks to `test_core.cpp`.
+
 ## v2.4
 - **Triplanar UVs & isotropic textures**: eliminated diagonal barcode streaks on nose, inlet lips, and curved leading edges; regenerated `rime.png` and `frost_edge.png` tileable in both axes (1024px, 16 smooth growth stages).
 - **Organic wrap-around icing & radome fix**: added 3D fBm breakup on frost/rime boundaries and widened ground frost flank wrap; increased `kappa` smoothing (4 passes, capped at 4.5) and suppressed radome panel-seam spikes on the nose.

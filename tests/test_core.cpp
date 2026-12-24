@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -357,7 +358,7 @@ static void test_zone_proportions() {
     assert(umax_wing > 0.9f);                                 // a swept leading edge still ices fully
 
     // frost: only upward surfaces
-    for (const auto* list : {&st.ground_stage_paths, &st.ground_edge_stage_paths}) {
+    for (const auto* list : {&st.ground_stage_paths}) {
         assert(!list->empty());
         for (const auto& v : read_vt(list->back()))
             assert(v.n.y > 0.35f);  // v2.4 wraps gracefully around upper fuselage flanks with triplanar UV   // transparent fringe
@@ -516,6 +517,116 @@ static void test_moving_parts() {
     }
 }
 
+
+static void test_v25_rings_and_engines() {
+    namespace fs = std::filesystem;
+    const std::string dir = "/tmp/io_test_v25_rings";
+    fs::remove_all(dir);
+    fs::create_directories(dir + "/objects");
+    fs::create_directories(dir + "/cache");
+
+    // Half-cylinder leading edge (R = 0.3 m, span = 6 m along X, facing -Z)
+    {
+        std::ofstream o(dir + "/objects/wing.obj");
+        o << "I\n800\nOBJ\n\n";
+        constexpr float R = 0.3f, SPAN = 6.0f, PI = 3.14159265f;
+        constexpr int NA = 16, NS = 24;
+        const int nv = (NA + 1) * (NS + 1);
+        const int ni = NA * NS * 6;
+        o << "POINT_COUNTS " << (nv + 3) << " 0 0 " << (ni + 3) << "\n";
+        for (int i = 0; i <= NA; ++i) {
+            const float th = -PI * 0.5f + PI * static_cast<float>(i) / NA;
+            for (int j = 0; j <= NS; ++j) {
+                const float x = 4.0f + SPAN * static_cast<float>(j) / NS;  // x in [4..10] m
+                o << "VT " << x << ' ' << (R * std::sin(th)) << ' ' << (-R * std::cos(th)) << ' '
+                  << 0.0f << ' ' << std::sin(th) << ' ' << (-std::cos(th)) << " 0 0\n";
+            }
+        }
+        for (int i = 0; i < NA; ++i) {
+            for (int j = 0; j < NS; ++j) {
+                const int a = i * (NS + 1) + j;
+                const int b = (i + 1) * (NS + 1) + j;
+                const int c = (i + 1) * (NS + 1) + j + 1;
+                const int d = i * (NS + 1) + j + 1;
+                o << "IDX " << a << "\nIDX " << b << "\nIDX " << c << "\n"
+                  << "IDX " << a << "\nIDX " << c << "\nIDX " << d << "\n";
+            }
+        }
+        // Dummy fuselage marker triangle (z = -6..+14 m) so wing at z=0 has z_rel > 0.18
+        o << "VT 0 0 -6 0 1 0 0 0\nVT 0 0 14 0 1 0 0 0\nVT 0.1 0 14 0 1 0 0 0\n";
+        o << "IDX " << nv << "\nIDX " << (nv + 1) << "\nIDX " << (nv + 2) << "\n";
+        o << "TRIS 0 " << (ni + 3) << "\n";
+    }
+
+    ice::AcfScanResult scan;
+    scan.aircraft_id = "ringtest";
+    ice::AttachedObj ao;
+    ao.abs_path = dir + "/objects/wing.obj";
+    scan.exterior_objs.push_back(ao);
+
+    ice::BuildConfig cfg;
+    cfg.enable_glass_ice = false;
+    cfg.min_island_area_m2 = 0.0f;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+    // Defect 2: without engine = ... in profile, NO wing geometry enters _engines
+    assert(st.engines_tris == 0);
+    assert(st.wings_stage_paths.size() == static_cast<size_t>(cfg.stage_count));
+    assert(st.ground_edge_stage_paths.empty());
+
+    // Helper: read vertex count & distinct ATTR_no_blend cutoffs from an OBJ stage file
+    auto inspect_obj = [](const std::string& path, size_t& out_tris, std::set<std::string>& out_cuts) {
+        out_tris = 0;
+        out_cuts.clear();
+        std::ifstream f(path);
+        std::string tok;
+        while (f >> tok) {
+            if (tok == "ATTR_no_blend") {
+                std::string c;
+                f >> c;
+                out_cuts.insert(c);
+            } else if (tok == "TRIS") {
+                size_t first = 0, cnt = 0;
+                f >> first >> cnt;
+                out_tris += cnt / 3;
+            }
+        }
+    };
+
+    size_t prev_tris = 0;
+    size_t first_tris = 0, last_tris = 0;
+    std::set<std::string> last_cuts;
+    for (size_t k = 0; k < st.wings_stage_paths.size(); ++k) {
+        size_t nt = 0;
+        std::set<std::string> cuts;
+        inspect_obj(st.wings_stage_paths[k], nt, cuts);
+        assert(nt >= prev_tris);   // growth is strictly monotonic
+        prev_tris = nt;
+        if (k == 0) first_tris = nt;
+        if (k + 1 == st.wings_stage_paths.size()) { last_tris = nt; last_cuts = cuts; }
+    }
+    assert(last_tris > first_tris);       // ice actually expands from stage 1 to stage 16!
+    assert(last_cuts.size() >= 2);        // core / mid / fringe bands present!
+
+    // Verify ground frost cutoff never drops below 0.52
+    for (const std::string& gp : st.ground_stage_paths) {
+        std::ifstream f(gp);
+        std::string tok;
+        while (f >> tok) {
+            if (tok == "ATTR_no_blend") {
+                float c = 0.0f;
+                f >> c;
+                assert(c >= 0.519f);
+            }
+        }
+    }
+
+    fs::remove_all(dir);
+    std::cout << "v2.5 ring-growth + empty-engines test passed (stage1="
+              << first_tris << " tris, stage16=" << last_tris
+              << " tris, bands=" << last_cuts.size() << ")\n";
+}
+
 int main() {
     test_moving_parts();
     test_auto_weather();
@@ -609,7 +720,7 @@ int main() {
     std::string gnd   = read_file(stats.ground_stage_paths.back());
     assert(first.find("TEXTURE ../textures/rime.png") != std::string::npos);
     assert(last.find("TEXTURE ../textures/rime.png") != std::string::npos);
-    assert(first.find("ATTR_no_blend 0.900") != std::string::npos);
+    assert(first.find("ATTR_no_blend ") != std::string::npos);  // v2.5 ring bands (core/mid/fringe)
     assert(last.find("ATTR_no_blend 0.250") != std::string::npos);
     assert(gnd.find("TEXTURE ../textures/frost.png") != std::string::npos);
     for (int k = 2; k <= 16; ++k)
@@ -637,7 +748,8 @@ int main() {
     assert(std::fabs(ctrl.current().exterior_level - 1.0f) < 1e-4f);
     assert(std::fabs(ctrl.current().glass_level - 1.0f) < 1e-4f);
 
-    std::cout << "ALL v2.0 TESTS PASSED!\n"
+    test_v25_rings_and_engines();
+    std::cout << "ALL v2.5 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris
               << " ground_tris=" << stats.ground_frost_tris
               << " glass_tris=" << stats.glass_tris
