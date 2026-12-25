@@ -8,6 +8,7 @@
 #include "obj8_builder.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <filesystem>
