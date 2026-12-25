@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.6.2
+- Fix Windows `Access is denied` during `Attach to .acf`: retry rename (3x), log `ec.value()`, verify `.acf.bak` readback, and allow safe in-place fallback.
+- Performance: reduced `frost_cutoff()` to 4 bands (cuts up to 14 `TRIS` draw calls per animation group down to at most 4).
+- Diagnostics: per-object `glass` source triangle counts written to the build report.
+- Ground frost visual: softened `frost_NML.png` bump strength (0.25x), lowered max coverage from 93% to 70%, set `GLOBAL_specular 1.0` with matte normal-map alpha.
+- Clean plugin menu label: restored `IceOverlay` (version kept in the extensionless `v2.6.2` file and UI window).
+- Plain-text English `README.md` and automated release notes from the tag file in `build.yml`.
+- Not yet tested in live X-Plane.
+
 ## v2.6
 - **Nose radome fix**: removed the inverted `nose_env` envelope (`smoothstep` with reversed bounds acted as a step) that caused a blank blue ring and spotted patch around the windshield.
 - **All-sides ground frost**: `ground_field` now wraps smoothly onto fuselage flanks (`wall + top`) while keeping the belly clean; reduced breakup noise to eliminate high-contrast camouflage tiling.

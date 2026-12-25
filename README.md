@@ -1,56 +1,28 @@
-# IceOverlay
+IceOverlay v2.6.2 - Visual Icing Plugin for X-Plane 11
 
-[![Build](https://github.com/krewaw/IceOverlay/actions/workflows/build.yml/badge.svg)](https://github.com/krewaw/IceOverlay/actions/workflows/build.yml)
-![X-Plane](https://img.shields.io/badge/X--Plane-11.50%2B-0b66c3)
-![License](https://img.shields.io/badge/License-GPL--3.0-blue)
+Visual aircraft icing, ground frost, and windshield frost overlay plugin for X-Plane 11.55 (no system shader edits).
 
-Experimental visual icing overlay plugin for **X-Plane 11.50+**. Provided **as is**, without warranty or guarantee of working correctly on any specific aircraft, add-on, OS, or graphics backend.
+Status
+- Tested baseline (v2.6.1): Windows 10 (64-bit), X-Plane 11.55r2, Vulkan.
+- Untested: OpenGL, Linux, macOS (feedback welcome).
+- v2.6.2 is not yet tested in live X-Plane (unit tests pass).
+- Provided as-is under GPL-3.0. Built with AI assistance; in-sim testing done in X-Plane 11.55.
 
-## Status & Disclaimer
-- This project is in active experimental development and is **not guaranteed to work** in live X-Plane sessions.
-- Unit tests cover core geometry, logic, and UI layout; visual appearance, frame stability, animation alignment, and add-on compatibility require manual testing in the simulator.
-- No X-Plane system shaders are modified.
+Features
+- Leading-edge rime ice (wings, tail, engine inlets, nose) with smooth ring-based growth.
+- Ground frost wrapping over upper surfaces and fuselage flanks.
+- Double-sided cockpit and cabin window frost.
+- Zero-jitter mode: attach OBJ8 overlays directly to the aircraft .acf (with verified .acf.bak backup and safe rollback).
+- Built-in Dear ImGui window with Auto Weather and Manual Test modes.
 
-## Overview
-- **Geometry-based OBJ8 overlays:** generates cached 16-stage `ATTR_no_blend` cutout meshes per zone (leading edges, top-surface frost, window rims) using a single texture + normal map per zone.
-- **Anti-ice logic:** tracks separate wing, engine inlet, and unheated contours in code (`src/ice_logic.cpp`) with weather inputs (clouds, precipitation, TAT, sim icing datarefs).
-- **Aircraft filtering:** respects `_obj_hide_dataref` and `ANIM_hide`/`ANIM_show`, keeps `wing_flex` animations, and schedules rebuilds after aircraft/livery load.
-- **UI:** Dear ImGui overlay window with Roboto font and configurable scaling (75–200 %).
-
-## Installation
-1. Download `IceOverlay-v*.zip` from **[Releases](https://github.com/krewaw/IceOverlay/releases)** (if available for a release tag).
-2. Extract the `IceOverlay` folder to:
-   ```text
+Installation
+1. Download IceOverlay-v*.zip from GitHub Releases.
+2. Extract the IceOverlay folder into:
    X-Plane 11/Resources/plugins/IceOverlay/
-   ```
-3. Ensure `64/`, `textures/`, `profiles/`, and `cache/` exist inside that folder.
+3. Make sure 64/, textures/, profiles/, cache/, and the version file (e.g. v2.6.2) are inside.
 
-## Usage
-`Plugins → IceOverlay → Open IceOverlay...`
-- **Effects** — zone intensity sliders and presets (dragging switches to manual mode).
-- **Weather** — live weather and icing datarefs read by the plugin.
-- **Aircraft** — detected profile, triangle counts, Auto-Fit, and manual Rebuild.
-- **Calibration** — manual Y/Z shell offset saved per aircraft in `cache/<aircraft>.nudge`.
-- **Settings** — UI scale.
-
-Custom anti-ice datarefs can be specified per aircraft in `profiles/<id>.ini`:
-`wing_heat_dataref`, `inlet_heat_dataref`, `window_heat_dataref`.
-
-## Building from Source
-Requires CMake 3.16+, a C++17 compiler, and the X-Plane Plugin SDK (`XPSDK303` or `XPSDK401`). On Linux, OpenGL headers (`libgl1-mesa-dev`) are required.
-
-```bash
-# Unit tests only (no X-Plane SDK required)
-cmake -S . -B build_tests -DICE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build_tests --config Release
-ctest --test-dir build_tests --output-on-failure
-
-# Plugin build
-cmake -S . -B build -DXPSDK_DIR=/path/to/XPSDK -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-```
-
-## License & Third-Party Notices
-- Plugin source code: [GNU GPL v3.0](LICENSE).
-- Dear ImGui: MIT (`third_party/imgui/LICENSE.txt`).
-- Roboto font: Apache 2.0 (`third_party/fonts/LICENSE-Roboto.txt`).
+Usage
+1. Open Plugins -> IceOverlay -> Open IceOverlay...
+2. Click Rebuild ice cache for the current aircraft.
+3. For zero jitter in flight: Plugins -> IceOverlay -> Attach to .acf (Zero Jitter), then reload the aircraft.
+4. To remove attached files: Plugins -> IceOverlay -> Rollback .acf (Remove Attached), then reload the aircraft.

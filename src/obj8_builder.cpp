@@ -1146,13 +1146,17 @@ float ring_thr(int k, int N) {
 
 // Frost: the cut-off depends on WHERE a ring is (its field value) and on its age. frost.png has a
 // uniform alpha distribution, so coverage = 1 - cutoff. Quantised so neighbouring rings can merge.
+// Quantized to 4 bands so ground frost emits at most 4 TRIS draw calls per animation group (CPU win).
 float frost_cutoff(int r, int k, int N) {
     const float u = 0.5f * (ring_thr(r, N) + ring_thr(r - 1, N));
     const float f = static_cast<float>(k - 1) / static_cast<float>((std::max)(N - 1, 1));
-    const float density = std::clamp(0.15f + 0.90f * u, 0.0f, 1.0f);
+    const float density = std::clamp(0.18f + 0.85f * u, 0.0f, 1.0f);
     const float front = (r >= k) ? 0.45f : (r == k - 1 ? 0.75f : 1.0f);   // soft growth front
-    const float coverage = 0.93f * density * (0.45f + 0.55f * f) * front;
-    return std::clamp(std::round((1.0f - coverage) * 20.0f) / 20.0f, 0.05f, 0.95f);
+    const float coverage = 0.70f * density * (0.45f + 0.55f * f) * front;
+    if (coverage >= 0.55f) return 0.30f;
+    if (coverage >= 0.38f) return 0.48f;
+    if (coverage >= 0.22f) return 0.66f;
+    return 0.82f;
 }
 
 Vertex lerp_vertex(const Vertex& a, const Vertex& b, float t) {
@@ -1271,7 +1275,7 @@ bool write_ring_stages(const std::string& cache_dir,
 
     buf += "I\n800\nOBJ\n\n";
     appendf("TEXTURE %s\nTEXTURE_NORMAL %s\n", tex_rel_path.c_str(), nml_rel_path.c_str());
-    buf += "NORMAL_METALNESS\nGLOBAL_specular 0.20\nGLOBAL_no_shadow\n";
+    appendf("NORMAL_METALNESS\nGLOBAL_specular %.2f\nGLOBAL_no_shadow\n", (zone == ZoneTex::Frost) ? 1.00f : 0.20f);
     appendf("POINT_COUNTS %zu 0 0 %zu\n\n", all_verts.size(), all_verts.size());
 
     for (const Vertex& v : all_verts) {
@@ -1466,7 +1470,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     const std::string report_path = cache_dir + "/" + scan.aircraft_id + ".report.txt";
     std::ofstream rep(report_path);
     if (rep.is_open()) {
-        rep << "IceOverlay v2.6.1 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
+        rep << "IceOverlay v2.6.2 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
         rep << "aircraft_id=" << scan.aircraft_id << "\n";
         rep << "cg_m=(" << scan.cg_x_m << ", " << scan.cg_y_m << ", " << scan.cg_z_m << ")\n";
         rep << "profiles=";

@@ -684,7 +684,7 @@ static void test_v26_nose_and_flanks() {
             assert(c >= 0.049f && c <= 0.951f);
             lowest = std::min(lowest, c);
         }
-    assert(lowest <= 0.151f);   // the top is nearly solid at full frost
+    assert(lowest <= 0.301f);   // v2.6.2: ~70% max coverage so livery shows through
     fs::remove_all(dir);
     std::cout << "v2.6 nose + flank test passed\n";
 }

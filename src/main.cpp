@@ -562,7 +562,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.1 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.2 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -915,7 +915,7 @@ XPLMDataRef register_float(const char* name, XPLMGetDataf_f getter) {
 
 PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     XPLMEnableFeature("XPLM_USE_NATIVE_PATHS", 1);
-    std::strcpy(outName, "IceOverlay v2.6.1");
+    std::strcpy(outName, "IceOverlay");
     std::strcpy(outSig,  "local.iceoverlay.xp11");
     std::strcpy(outDesc, "Visual aircraft and windshield icing for X-Plane 11");
 
@@ -950,12 +950,12 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     }
     find_sim_refs();
 
-    g_menu_item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "IceOverlay v2.6.1", nullptr, 1);
-    g_menu_id   = XPLMCreateMenu("IceOverlay v2.6.1", XPLMFindPluginsMenu(), g_menu_item, menu_cb, nullptr);
+    g_menu_item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "IceOverlay", nullptr, 1);
+    g_menu_id   = XPLMCreateMenu("IceOverlay", XPLMFindPluginsMenu(), g_menu_item, menu_cb, nullptr);
     auto item = [](const char* label, int id) {
         XPLMAppendMenuItem(g_menu_id, label, reinterpret_cast<void*>(static_cast<intptr_t>(id)), 1);
     };
-    item("Open IceOverlay v2.6.1...", 1);
+    item("Open IceOverlay...", 1);
     XPLMAppendMenuSeparator(g_menu_id);
     item("Mode: Auto Weather", 2);
     item("Test Ice: 0% (Off)", 3);
@@ -984,7 +984,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.6.1 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.2 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

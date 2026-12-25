@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <filesystem>
 #include <iomanip>
 #include <fstream>
@@ -267,10 +269,18 @@ std::vector<std::string> split_lines_no_cr(const std::string& raw) {
     return lines;
 }
 
-bool write_file_atomic(const std::string& target, const std::string& data, std::string& out_error) {
+bool verify_file_matches(const std::string& path, const std::string& expected) {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in.is_open()) return false;
+    std::string actual((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return actual == expected;
+}
+
+bool write_file_atomic(const std::string& target, const std::string& data, std::string& out_error,
+                       bool allow_inplace_fallback = false) {
     const std::string tmp_path = target + ".iceoverlay.tmp";
     {
-        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        std::ofstream out(std::filesystem::u8path(tmp_path), std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
             out_error = "cannot open temp file for writing";
             return false;
@@ -286,14 +296,29 @@ bool write_file_atomic(const std::string& target, const std::string& data, std::
         }
     }
     std::error_code ec;
-    std::filesystem::rename(std::filesystem::u8path(tmp_path), std::filesystem::u8path(target), ec);
-    if (ec) {
-        std::error_code rm_ec;
-        std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
-        out_error = "failed renaming temp file into place: " + ec.message();
-        return false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::filesystem::rename(std::filesystem::u8path(tmp_path), std::filesystem::u8path(target), ec);
+        if (!ec) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    return true;
+    // Rename failed (e.g. Windows sharing lock / AV scan). Only overwrite in-place if backup is verified.
+    if (allow_inplace_fallback) {
+        std::ofstream direct(std::filesystem::u8path(target), std::ios::binary | std::ios::trunc);
+        if (direct.is_open()) {
+            direct.write(data.data(), static_cast<std::streamsize>(data.size()));
+            direct.flush();
+            direct.close();
+            if (direct.good()) {
+                std::error_code rm_ec;
+                std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
+                return true;
+            }
+        }
+    }
+    std::error_code rm_ec;
+    std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
+    out_error = "failed renaming temp file into place (code " + std::to_string(ec.value()) + "): " + ec.message();
+    return false;
 }
 
 struct ObjaScan {
@@ -380,12 +405,17 @@ bool patch_acf_attach_objs(const std::string& acf_path,
 
     // Refresh emergency .acf.bak whenever the .acf currently has NO IceOverlay entries
     // (so aircraft updates and Plane-Maker edits are never overwritten by a stale backup).
+    const std::string bak_path = acf_path + ".bak";
+    bool bak_verified = false;
     if (scan.io_slots.empty()) {
         std::string bak_err;
-        if (!write_file_atomic(acf_path + ".bak", raw, bak_err)) {
-            out_error = "cannot write .acf.bak backup: " + bak_err;
+        if (!write_file_atomic(bak_path, raw, bak_err) || !verify_file_matches(bak_path, raw)) {
+            out_error = "cannot verify .acf.bak backup: " + bak_err;
             return false;
         }
+        bak_verified = true;
+    } else {
+        bak_verified = file_exists(bak_path);
     }
 
     std::vector<std::string> out_lines;
@@ -436,7 +466,7 @@ bool patch_acf_attach_objs(const std::string& acf_path,
         out_raw += ln;
         out_raw += eol;
     }
-    return write_file_atomic(acf_path, out_raw, out_error);
+    return write_file_atomic(acf_path, out_raw, out_error, bak_verified);
 }
 
 bool rollback_acf_backup(const std::string& acf_path, std::string& out_error) {

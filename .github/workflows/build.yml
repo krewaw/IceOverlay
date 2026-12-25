@@ -123,10 +123,15 @@ jobs:
           mkdir -p downloaded_bins pkg/IceOverlay/64 pkg/IceOverlay/cache
           gh release download "$TAG" -D downloaded_bins -p '*.xpl'
           cp downloaded_bins/*.xpl pkg/IceOverlay/64/
-          cp -r textures profiles README.md LICENSE v2.6.1 pkg/IceOverlay/
+          cp -r textures profiles README.md LICENSE pkg/IceOverlay/
+          [ -f "$TAG" ] && cp "$TAG" pkg/IceOverlay/ || true
           (cd pkg && zip -r "../IceOverlay-${TAG}.zip" IceOverlay)
           gh release upload "$TAG" "IceOverlay-${TAG}.zip" --clobber
           gh release delete-asset "$TAG" win.xpl --yes || true
           gh release delete-asset "$TAG" lin.xpl --yes || true
-          gh release edit "$TAG" --draft=false --prerelease=false
+          if [ -f "$TAG" ]; then
+            gh release edit "$TAG" --notes-file "$TAG" --draft=false --prerelease=false
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false
+          fi
           gh release edit "$TAG" --latest
