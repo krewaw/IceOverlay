@@ -660,10 +660,16 @@ static void test_v26_nose_and_flanks() {
     auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
     assert(st.ok);
 
-    // Leading-edge ice stays a cap on the tip: no second ring or patch further aft.
+    // v2.6.4: Nose ice wraps back along the cheeks/chin/brow without extending past the nose cone zone (~0.19*L).
+    float max_nose_aft = 0.0f;
     for (const auto* paths : {&st.nose_stage_paths, &st.unheated_stage_paths, &st.wings_stage_paths})
         for (const std::string& p : *paths)
-            for (const Vt& v : read_vt(p)) assert(v.p.z + L / 2 < 1.3f);
+            for (const Vt& v : read_vt(p)) {
+                const float aft = v.p.z + L / 2;
+                assert(aft < 0.19f * L);
+                max_nose_aft = (std::max)(max_nose_aft, aft);
+            }
+    assert(max_nose_aft > 1.3f);
     assert(st.nose_stage_paths.size() == 1 || st.unheated_stage_paths.size() == 1);
 
     // Parked frost reaches the flanks and leaves the belly clean.
@@ -1107,7 +1113,7 @@ int main() {
     test_v261_attached_glass_export();
     test_v263_patcher_rename_failure();
     test_v263_le_uv_and_fan_disk();
-    std::cout << "ALL v2.6.3 TESTS PASSED!\n"
+    std::cout << "ALL v2.6.4 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris
               << " ground_tris=" << stats.ground_frost_tris
               << " glass_tris=" << stats.glass_tris

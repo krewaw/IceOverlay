@@ -246,7 +246,7 @@ void tab_settings(Model& m, Commands& c, PanelState& st) {
         c.rebuild = true;
     }
     ImGui::Spacing();
-    ImGui::Text("IceOverlay %s", m.version.c_str());
+    ImGui::Text("IceOverlay v%s", m.version.c_str());
     ImGui::TextColored(kMuted, "%d growth stages per zone, one visible at a time.", m.stage_count);
     ImGui::TextColored(kMuted, "No shader changes: standard OBJ8 instancing only.");
     ImGui::TextColored(kMuted, "Dear ImGui (MIT), Roboto font (Apache 2.0).");
@@ -297,7 +297,7 @@ void draw_panels(Model& m, Commands& c, PanelState& st, float width, float heigh
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
 
     // header: title, aircraft, mode switch
-    ImGui::TextColored(kIce, "IceOverlay");
+    ImGui::TextColored(kIce, "IceOverlay v%s", m.version.c_str());
     ImGui::SameLine();
     ImGui::TextColored(kMuted, "%s", m.aircraft_id.empty() ? "no aircraft" : m.aircraft_id.c_str());
     const ImVec2 mode_size(px(112), 0.0f);

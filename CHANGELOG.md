@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.6.4
+- Matte milky-white leading-edge ice: replaced the glossy dark blue-gray crest in `rime_le.png` / `rime_le_NML.png` with matte white rime ice (`GLOBAL_specular 0.18`) and soft aft airflow streaks.
+- Removed floating wing slab: restricted horn-strip displacement (`+dh`) to tight-curvature leading edges (`kappa > 1.8`) and engine inlet lips.
+- Placement fixes for solid white ice: nose wrap-around along cheeks/chin/brow, winglet/sharklet leading edges, vertical stabilizer root & leading edge, and horizontal stabilizer leading edge. Engine inlet geometry unchanged (verified clean fan disk).
+- Fixed post-reload UI prompt: `m.has_cache = g_last_stats.ok || g_attached_mode;` in `src/main.cpp`.
+- UI version label: displays `IceOverlay v2.6.4` in the plugin window header (Plugins menu stays clean `IceOverlay`).
+- Not yet tested in live X-Plane (prior v2.6.3 tested on Windows 10 64-bit, X-Plane 11.55r2, Vulkan).
+
 ## v2.6.3
 - Patcher safety: enabled verified in-place fallback for `rollback_acf_backup()`, preserved temp file on failed/unverified in-place overwrite, and saved/verified a fresh `.iceoverlay.prev` copy before in-place overwrite when already patched.
 - Stage 1 (LE UV & engine inlets): added exact CG-relative B738 engine coordinates in `profiles/b738.ini`, excluded fan disks (`r < 0.85R`, `z > z_lip + 0.15 m`), implemented PCA stagnation-line `s/t` UV with unsigned geodesic `t` (up to `0.60 m`) and ring-cowl seam unwrapping, and added 0/25/60 deg sweep + ring + fan-disk tests.

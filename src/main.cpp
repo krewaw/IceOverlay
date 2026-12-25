@@ -1,4 +1,4 @@
-// IceOverlay v2.6.3 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.6.4 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -564,7 +564,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.2 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.4 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -842,7 +842,7 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.build_busy = g_rebuild_in >= 0.0f;
     m.build_countdown_s = (std::max)(g_rebuild_in, 0.0f);
     m.suggest_autofit = g_suggest_autofit && g_last_stats.ok;
-    m.has_cache = g_last_stats.ok;
+    m.has_cache = g_last_stats.ok || g_attached_mode;
     m.status_line = g_status;
 }
 
@@ -987,7 +987,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.6.3 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.4 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

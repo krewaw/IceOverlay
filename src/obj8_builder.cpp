@@ -581,25 +581,51 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
     const float wz = std::clamp(-n.z, 0.0f, 1.0f);
     const float shift = cfg.windward_keep_min - 0.22f;
     const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
+    const float ax = std::fabs(p.x);
+    const float half_span = (std::max)(b.span_m * 0.5f, 1.0f);
 
-    // Suppress radome / nose panel seam curvature spikes (eliminates hard white ring around nose)
+    // Suppress radome / nose panel seam curvature spikes (prevents hard ring on nose)
     const float nose_calm = smoothstep(0.06f, 0.16f, z_rel);
     const float k0 = 1.75f - std::clamp(cfg.curvature_boost, 0.0f, 1.0f);
     const float sharp = smoothstep(k0, k0 + 3.2f, kappa) * nose_calm;
 
-    const float u_sharp = smoothstep(0.28f + 0.4f * shift, 0.78f + 0.25f * shift, wz);
+    const float u_sharp = smoothstep(0.26f + 0.35f * shift, 0.76f + 0.25f * shift, wz);
     const float u_blunt = 0.94f * smoothstep(0.48f + 0.35f * shift, 0.92f, wz);
     float u = u_blunt + (u_sharp - u_blunt) * sharp;
 
-    // Vertical tail fin side-wrap
-    const float half_span = (std::max)(b.span_m * 0.5f, 1.0f);
+    // v2.6.4: Nose wrap-around along cheeks, chin, and windshield brow (no isolated tip blob)
+    if (z_rel < 0.18f) {
+        const float back_fade = 1.0f - smoothstep(0.04f, 0.165f, z_rel);
+        const float cheek = smoothstep(0.18f + 0.25f * shift, 0.70f, wz);
+        const float side_wrap = smoothstep(0.06f, 0.42f, wz) * back_fade;
+        const float nose_u = (std::max)(0.94f * cheek, 0.80f * side_wrap);
+        u = (std::max)(u, nose_u);
+    }
+
+    // v2.6.4: Wingtip / winglet / sharklet leading edge wrap
+    if (ax > 0.84f * half_span && z_rel > 0.22f && z_rel < 0.85f) {
+        const float tip_le = smoothstep(0.12f, 0.62f, wz);
+        const float tip_boost = smoothstep(0.84f * half_span, 0.96f * half_span, ax);
+        u = (std::max)(u, (0.76f + 0.20f * sharp) * tip_le * (0.60f + 0.40f * tip_boost));
+    }
+
+    // v2.6.4: Vertical tail fin leading edge & root icing
     const bool in_tail_zone = (z_rel > 0.58f) &&
-                              (std::fabs(p.x) < 0.10f * half_span) &&
-                              (p.y > b.y_mid + 0.06f * b.span_m);
-    if (in_tail_zone && std::fabs(n.x) > 0.30f) {
-        const float flank = smoothstep(0.06f, 0.55f, wz) * (0.65f + 0.35f * sharp);
-        const float elev = smoothstep(b.y_mid + 0.06f * b.span_m, b.y_mid + 0.18f * b.span_m, p.y);
-        u = (std::max)(u, 0.78f * flank * elev);
+                              (ax < 0.10f * half_span) &&
+                              (p.y > b.y_mid + 0.04f * b.span_m);
+    if (in_tail_zone && std::fabs(n.x) > 0.22f) {
+        const float flank = smoothstep(0.05f, 0.48f, wz) * (0.72f + 0.28f * sharp);
+        const float root_lo = b.y_mid + 0.04f * b.span_m;
+        const float elev = smoothstep(root_lo, root_lo + 0.06f * b.span_m, p.y);
+        // Real B737s accumulate heavier rime near the unheated vertical stabilizer root
+        const float root_boost = 1.0f - smoothstep(root_lo + 0.03f * b.span_m, root_lo + 0.18f * b.span_m, p.y);
+        u = (std::max)(u, std::clamp(flank * elev * (0.84f + 0.18f * root_boost), 0.0f, 0.96f));
+    }
+
+    // v2.6.4: Horizontal stabilizer leading edge
+    if (z_rel > 0.72f && ax > 0.04f * b.span_m && ax < 0.45f * b.span_m) {
+        const float hstab_le = smoothstep(0.18f, 0.68f, wz);
+        u = (std::max)(u, 0.88f * hstab_le);
     }
 
     // Subtle organic 3D fBm breakup across transition edges
@@ -1585,8 +1611,7 @@ bool write_ring_stages(const std::string& cache_dir,
 
     buf += "I\n800\nOBJ\n\n";
     appendf("TEXTURE %s\nTEXTURE_NORMAL %s\n", tex_rel_path.c_str(), nml_rel_path.c_str());
-    const float gspec = (zone == ZoneTex::Frost) ? 1.00f :
-                        (tex_rel_path.find("rime_le") != std::string::npos ? 0.45f : 0.20f);
+    const float gspec = (zone == ZoneTex::Frost) ? 1.00f : 0.18f;
     appendf("NORMAL_METALNESS\nGLOBAL_specular %.2f\nGLOBAL_no_shadow\n", gspec);
     appendf("POINT_COUNTS %zu 0 0 %zu\n\n", all_verts.size(), all_verts.size());
 
@@ -1992,9 +2017,10 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
 
                 dst->add_tri(base_v[0], base_v[1], base_v[2]);
 
-                // Stage 2: Narrow horn strip ONLY near the leading edge (t <= 0.12 m * scale).
-                // Exact matching offset at the strip boundary guarantees zero step/gap.
-                if (eng_idx >= 0 || tri_has_le) {
+                // v2.6.4: Narrow horn strip ONLY on tight-curvature LEs (kappa > 1.8) or engine lips.
+                // Prevents floating slabs on coarse wing-body fairings and wide slats.
+                const float k_tri_avg = (s.kappa[0] + s.kappa[1] + s.kappa[2]) * (1.0f / 3.0f);
+                if (eng_idx >= 0 || (tri_has_le && k_tri_avg > 1.8f)) {
                     const float max_horn_t = 0.12f * (std::max)({sc_v[0], sc_v[1], sc_v[2]});
                     if ((std::min)({t_m[0], t_m[1], t_m[2]}) <= max_horn_t) {
                         Vertex hv[3];
