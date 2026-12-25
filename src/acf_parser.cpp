@@ -276,6 +276,8 @@ bool verify_file_matches(const std::string& path, const std::string& expected) {
     return actual == expected;
 }
 
+static bool g_force_rename_fail_for_tests = false;
+
 bool write_file_atomic(const std::string& target, const std::string& data, std::string& out_error,
                        bool allow_inplace_fallback = false) {
     const std::string tmp_path = target + ".iceoverlay.tmp";
@@ -297,23 +299,39 @@ bool write_file_atomic(const std::string& target, const std::string& data, std::
     }
     std::error_code ec;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        std::filesystem::rename(std::filesystem::u8path(tmp_path), std::filesystem::u8path(target), ec);
+        const bool sim_fail = g_force_rename_fail_for_tests &&
+            target.size() >= 4 && target.compare(target.size() - 4, 4, ".acf") == 0;
+        if (sim_fail) {
+            ec = std::make_error_code(std::errc::permission_denied);
+        } else {
+            ec.clear();
+            std::filesystem::rename(std::filesystem::u8path(tmp_path), std::filesystem::u8path(target), ec);
+        }
         if (!ec) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!sim_fail) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     }
     // Rename failed (e.g. Windows sharing lock / AV scan). Only overwrite in-place if backup is verified.
     if (allow_inplace_fallback) {
-        std::ofstream direct(std::filesystem::u8path(target), std::ios::binary | std::ios::trunc);
-        if (direct.is_open()) {
-            direct.write(data.data(), static_cast<std::streamsize>(data.size()));
-            direct.flush();
-            direct.close();
-            if (direct.good()) {
-                std::error_code rm_ec;
-                std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
-                return true;
+        bool direct_ok = false;
+        {
+            std::ofstream direct(std::filesystem::u8path(target), std::ios::binary | std::ios::trunc);
+            if (direct.is_open()) {
+                direct.write(data.data(), static_cast<std::streamsize>(data.size()));
+                direct.flush();
+                direct.close();
+                direct_ok = direct.good();
             }
         }
+        if (direct_ok && verify_file_matches(target, data)) {
+            std::error_code rm_ec;
+            std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
+            return true;
+        }
+        // Keep tmp_path intact so the user can recover the complete file manually.
+        out_error = "in-place overwrite failed or verification mismatch; complete temp file preserved at: " + tmp_path;
+        return false;
     }
     std::error_code rm_ec;
     std::filesystem::remove(std::filesystem::u8path(tmp_path), rm_ec);
@@ -415,7 +433,10 @@ bool patch_acf_attach_objs(const std::string& acf_path,
         }
         bak_verified = true;
     } else {
-        bak_verified = file_exists(bak_path);
+        // Save and verify a fresh copy of the current .acf before allowing in-place overwrite.
+        const std::string prev_path = acf_path + ".iceoverlay.prev";
+        std::string prev_err;
+        bak_verified = write_file_atomic(prev_path, raw, prev_err) && verify_file_matches(prev_path, raw);
     }
 
     std::vector<std::string> out_lines;
@@ -495,9 +516,17 @@ bool rollback_acf_backup(const std::string& acf_path, std::string& out_error) {
         out_raw += ln;
         out_raw += eol;
     }
-    return write_file_atomic(acf_path, out_raw, out_error);
+    // Save and verify a fresh copy of the current .acf so rollback can safely use in-place fallback.
+    const std::string prev_path = acf_path + ".iceoverlay.prev";
+    std::string prev_err;
+    const bool prev_verified = write_file_atomic(prev_path, raw, prev_err) && verify_file_matches(prev_path, raw);
+    return write_file_atomic(acf_path, out_raw, out_error, prev_verified);
 }
 
+
+void set_acf_rename_fail_for_tests(bool fail) {
+    g_force_rename_fail_for_tests = fail;
+}
 
 bool acf_has_iceoverlay_objs(const std::string& acf_path) {
     if (acf_path.empty()) return false;

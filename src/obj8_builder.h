@@ -57,7 +57,8 @@ struct BuildStats {
     std::vector<std::string> exterior_stage_paths;     // aggregate / fallback (rime.png)
     std::vector<std::string> wings_stage_paths;        // wings + horizontal tail (rime.png)
     std::vector<std::string> engines_stage_paths;      // engine inlet lips (rime.png)
-    std::vector<std::string> unheated_stage_paths;     // nose + vertical tail + unheated (rime.png)
+    std::vector<std::string> unheated_stage_paths;     // vertical tail + other unheated (rime.png)
+    std::vector<std::string> nose_stage_paths;         // separate nose cap (triplanar rime.png)
     std::vector<std::string> ground_stage_paths;       // flat top surfaces (frost.png)
     std::vector<std::string> ground_edge_stage_paths;  // feathered border of the frost (frost_edge.png)
     std::vector<std::string> glass_stage_paths;        // cabin window rims (glass.png)
@@ -72,6 +73,9 @@ struct BuildStats {
     size_t wings_tris        = 0;
     size_t engines_tris      = 0;
     size_t unheated_tris     = 0;
+    size_t nose_tris         = 0;
+    size_t horn_tris         = 0;
+    size_t fan_disk_excluded = 0;
     size_t ground_frost_tris = 0;   // core + edge
     size_t glass_tris        = 0;
     size_t probe_tris        = 0;
@@ -100,5 +104,15 @@ BuildStats build_ice_cache(
     const std::string& textures_rel_prefix = "../textures",
     const DrefEvalFn& dref_eval = nullptr,
     const AircraftProfile* profile = nullptr);
+
+
+// Leading-edge UV (s, t) diagnostic result used by unit tests (0/25/60 deg sweep & ring cowl).
+struct LeUvMetrics {
+    float max_uv_stretch = 1.0f;
+    float max_s_jump_non_integer = 0.0f;
+    int   le_vertices_covered = 0;
+};
+LeUvMetrics eval_leading_edge_uv_for_tests(float sweep_deg, float chord_m, float span_m, float tile_scale_m);
+LeUvMetrics eval_ring_cowl_uv_for_tests(float radius_m, float depth_m, float tile_scale_m);
 
 } // namespace ice

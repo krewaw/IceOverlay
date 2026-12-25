@@ -1,4 +1,4 @@
-// IceOverlay v2.6.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.6.3 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -155,8 +155,8 @@ struct StageSet {
     }
 };
 
-StageSet g_wings, g_engines, g_unheated, g_frost, g_frost_edge, g_cabin, g_cockpit, g_probe;
-StageSet* const g_sets[] = {&g_wings, &g_engines, &g_unheated, &g_frost, &g_frost_edge, &g_cabin, &g_cockpit, &g_probe};
+StageSet g_wings, g_engines, g_nose, g_unheated, g_frost, g_frost_edge, g_cabin, g_cockpit, g_probe;
+StageSet* const g_sets[] = {&g_wings, &g_engines, &g_nose, &g_unheated, &g_frost, &g_frost_edge, &g_cabin, &g_cockpit, &g_probe};
 
 XPLMFlightLoopID g_fl_id = nullptr;
 
@@ -424,6 +424,7 @@ void rebuild_for_current_aircraft() {
     read_anim_values(0.0f);
     g_wings.load(g_last_stats.wings_stage_paths);
     g_engines.load(g_last_stats.engines_stage_paths);
+    g_nose.load(g_last_stats.nose_stage_paths);
     g_unheated.load(g_last_stats.unheated_stage_paths);
     g_frost.load(g_last_stats.ground_stage_paths);
     g_frost_edge.load(g_last_stats.ground_edge_stage_paths);
@@ -466,6 +467,7 @@ void attach_current_aircraft_acf() {
     const ZoneExport zones[] = {
         {"iceoverlay_wings.obj",    "iceoverlay/wings_level",         &g_last_stats.wings_stage_paths},
         {"iceoverlay_engines.obj",  "iceoverlay/engines_level",       &g_last_stats.engines_stage_paths},
+        {"iceoverlay_nose.obj",     "iceoverlay/unheated_level",      &g_last_stats.nose_stage_paths},
         {"iceoverlay_unheated.obj", "iceoverlay/unheated_level",      &g_last_stats.unheated_stage_paths},
         {"iceoverlay_ground.obj",   "iceoverlay/ground_frost_level",  &g_last_stats.ground_stage_paths},
         {"iceoverlay_glass.obj",    "iceoverlay/glass_ice_level",     &g_last_stats.glass_stage_paths},
@@ -507,7 +509,7 @@ void rollback_current_aircraft_acf() {
         return;
     }
     const fs::path obj_dir = fs::u8path(acf).parent_path() / "objects";
-    for (const char* name : {"iceoverlay_wings.obj", "iceoverlay_engines.obj", "iceoverlay_unheated.obj",
+    for (const char* name : {"iceoverlay_wings.obj", "iceoverlay_engines.obj", "iceoverlay_nose.obj", "iceoverlay_unheated.obj",
                              "iceoverlay_ground.obj", "iceoverlay_glass.obj", "iceoverlay_cockpit.obj"}) {
         std::error_code ec;
         fs::remove(obj_dir / name, ec);
@@ -760,6 +762,7 @@ float flight_loop_cb(float elapsed, float, int, void*) {
     if (g_attached_mode) { hide_all_instances(); return -1.0f; }
     g_wings.update(out.wings_level, di);
     g_engines.update(out.engines_level, di);
+    g_nose.update(out.unheated_level, di);
     g_unheated.update(out.unheated_level, di);
     g_frost.update(out.ground_frost_level, di);
     g_frost_edge.update(out.ground_frost_level, di);
@@ -831,7 +834,7 @@ void ui_fill_model(iceui::Model& m, void*) {
     m.tris[2] = g_last_stats.glass_tris;
     m.wings_tris = g_last_stats.wings_tris;
     m.engines_tris = g_last_stats.engines_tris;
-    m.unheated_tris = g_last_stats.unheated_tris;
+    m.unheated_tris = g_last_stats.unheated_tris + g_last_stats.nose_tris;
     m.anim_dref_count = g_last_stats.anim_drefs.size();
     m.hidden_objs = g_last_stats.hidden_src_objs;
     m.excluded_objs = g_last_stats.excluded_src_objs;
@@ -984,7 +987,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.6.2 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.3 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

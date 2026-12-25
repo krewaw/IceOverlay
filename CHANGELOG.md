@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.6.3
+- Patcher safety: enabled verified in-place fallback for `rollback_acf_backup()`, preserved temp file on failed/unverified in-place overwrite, and saved/verified a fresh `.iceoverlay.prev` copy before in-place overwrite when already patched.
+- Stage 1 (LE UV & engine inlets): added exact CG-relative B738 engine coordinates in `profiles/b738.ini`, excluded fan disks (`r < 0.85R`, `z > z_lip + 0.15 m`), implemented PCA stagnation-line `s/t` UV with unsigned geodesic `t` (up to `0.60 m`) and ring-cowl seam unwrapping, and added 0/25/60 deg sweep + ring + fan-disk tests.
+- Stage 2 (LE visuals & nose): added `textures/rime_le.png` and `textures/rime_le_NML.png` (periodic `s`, non-repeating `t`, per-row mip equalization), narrow horn strip (`t <= 0.12 m * scale`, seamless boundary offset), and separate `iceoverlay_nose.obj` (triplanar `rime.png`, included in Attach and Rollback).
+- Report diagnostics: added `glass_obj`, `nose_tris`, `horn_tris`, and `fan_disk_excluded`.
+- Not yet tested in live X-Plane.
+
 ## v2.6.2
 - Fix Windows `Access is denied` during `Attach to .acf`: retry rename (3x), log `ec.value()`, verify `.acf.bak` readback, and allow safe in-place fallback.
 - Performance: reduced `frost_cutoff()` to 4 bands (cuts up to 14 `TRIS` draw calls per animation group down to at most 4).

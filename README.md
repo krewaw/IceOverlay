@@ -1,25 +1,27 @@
-IceOverlay v2.6.2 - Visual Icing Plugin for X-Plane 11
+IceOverlay v2.6.3 - Visual Icing Plugin for X-Plane 11
 
 Visual aircraft icing, ground frost, and windshield frost overlay plugin for X-Plane 11.55 (no system shader edits).
 
 Status
 - Tested baseline (v2.6.1): Windows 10 (64-bit), X-Plane 11.55r2, Vulkan.
 - Untested: OpenGL, Linux, macOS (feedback welcome).
-- v2.6.2 is not yet tested in live X-Plane (unit tests pass).
+- v2.6.3 is not yet tested in live X-Plane (unit tests pass).
 - Provided as-is under GPL-3.0. Built with AI assistance; in-sim testing done in X-Plane 11.55.
 
 Features
-- Leading-edge rime ice (wings, tail, engine inlets, nose) with smooth ring-based growth.
+- Airflow-aligned leading-edge mixed/rime ice (wings, tail, engine inlets) with narrow horn strips and rime_le.png.
+- Separate nose cap overlay (iceoverlay_nose.obj) with triplanar UV mapping.
+- Exact B738 engine inlet coordinates and interior fan-disk exclusion.
 - Ground frost wrapping over upper surfaces and fuselage flanks.
 - Double-sided cockpit and cabin window frost.
-- Zero-jitter mode: attach OBJ8 overlays directly to the aircraft .acf (with verified .acf.bak backup and safe rollback).
+- Zero-jitter mode: attach OBJ8 overlays directly to the aircraft .acf (with verified .acf.bak / .iceoverlay.prev backup and safe rollback).
 - Built-in Dear ImGui window with Auto Weather and Manual Test modes.
 
 Installation
 1. Download IceOverlay-v*.zip from GitHub Releases.
 2. Extract the IceOverlay folder into:
    X-Plane 11/Resources/plugins/IceOverlay/
-3. Make sure 64/, textures/, profiles/, cache/, and the version file (e.g. v2.6.2) are inside.
+3. Make sure 64/, textures/, profiles/, cache/, and the version file (v2.6.3) are inside.
 
 Usage
 1. Open Plugins -> IceOverlay -> Open IceOverlay...

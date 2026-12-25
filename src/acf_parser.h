@@ -65,4 +65,7 @@ bool export_attached_zone_obj(const std::vector<std::string>& src_paths,
                               const std::string& stage_dref,
                               const std::vector<std::string>& native_drefs);
 
+// Test-only seam: forces std::filesystem::rename failure inside write_file_atomic().
+void set_acf_rename_fail_for_tests(bool fail);
+
 } // namespace ice

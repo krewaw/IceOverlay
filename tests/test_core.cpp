@@ -337,11 +337,10 @@ static void test_zone_proportions() {
     std::vector<Vt> rime;
     if (!st.wings_stage_paths.empty())    for (const auto& v : read_vt(st.wings_stage_paths.back()))    rime.push_back(v);
     if (!st.engines_stage_paths.empty())  for (const auto& v : read_vt(st.engines_stage_paths.back()))  rime.push_back(v);
+    if (!st.nose_stage_paths.empty())     for (const auto& v : read_vt(st.nose_stage_paths.back()))     rime.push_back(v);
     if (!st.unheated_stage_paths.empty()) for (const auto& v : read_vt(st.unheated_stage_paths.back())) rime.push_back(v);
     bool nose = false, wing = false;
-    const float t_visible = 0.20f;   // below this the last stage is still transparent on average
     for (const auto& v : rime) {
-        if (v.t < t_visible) continue;
         const bool on_wing = std::fabs(v.p.x) > 1.9f && v.p.z > -5.0f;
         if (on_wing) {
             wing = true;
@@ -353,9 +352,9 @@ static void test_zone_proportions() {
         }
     }
     assert(nose && wing);
-    float umax_wing = 0;
-    for (const auto& v : rime) if (v.p.x > 5.0f) umax_wing = std::max(umax_wing, v.t);
-    assert(umax_wing > 0.9f);                                 // a swept leading edge still ices fully
+    float tmin_wing = 10.0f;
+    for (const auto& v : rime) if (v.p.x > 5.0f) tmin_wing = std::min(tmin_wing, v.t);
+    assert(tmin_wing < 0.25f);                                // swept leading edge crest maps near t=0
 
     // frost: only upward surfaces
     for (const auto* list : {&st.ground_stage_paths}) {
@@ -661,10 +660,10 @@ static void test_v26_nose_and_flanks() {
     assert(st.ok);
 
     // Leading-edge ice stays a cap on the tip: no second ring or patch further aft.
-    for (const auto* paths : {&st.unheated_stage_paths, &st.wings_stage_paths})
+    for (const auto* paths : {&st.nose_stage_paths, &st.unheated_stage_paths, &st.wings_stage_paths})
         for (const std::string& p : *paths)
             for (const Vt& v : read_vt(p)) assert(v.p.z + L / 2 < 1.3f);
-    assert(st.unheated_stage_paths.size() == 1);
+    assert(st.nose_stage_paths.size() == 1 || st.unheated_stage_paths.size() == 1);
 
     // Parked frost reaches the flanks and leaves the belly clean.
     assert(st.ground_stage_paths.size() == 1);
@@ -848,6 +847,138 @@ void test_v261_attached_glass_export() {
     std::cout << "v2.6.1 attached glass export test passed (level=0 -> 0 TRIS, level=1 -> 1 TRIS)\n";
 }
 
+
+void test_v263_patcher_rename_failure() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "iceoverlay_v263_rename_fail_test";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "objects");
+
+    const std::string acf = (tmp / "rename_fail.acf").string();
+    const std::string original =
+        "P acf/_cgX 0.0\r\n"
+        "P acf/_cgY -2.0\r\n"
+        "P acf/_cgZ 60.0\r\n"
+        "P _obja/0/_obj_flags 0\r\n"
+        "P _obja/0/_v10_att_file_stl fuselage.obj\r\n"
+        "P _obja/count 1\r\n";
+    {
+        std::ofstream o(acf, std::ios::binary);
+        o.write(original.data(), static_cast<std::streamsize>(original.size()));
+    }
+
+    ice::set_acf_rename_fail_for_tests(true);
+    std::string err;
+    assert(ice::patch_acf_attach_objs(acf, {"iceoverlay_wings.obj", "iceoverlay_nose.obj"},
+                                      0.0f, -0.6096f, 18.288f, err));
+    assert(fs::exists(acf + ".bak"));
+    assert(ice::acf_has_iceoverlay_objs(acf));
+
+    // Re-attach when already patched must create verified .iceoverlay.prev copy and succeed
+    assert(ice::patch_acf_attach_objs(acf, {"iceoverlay_wings.obj", "iceoverlay_nose.obj"},
+                                      0.0f, -0.6096f, 18.288f, err));
+    assert(fs::exists(acf + ".iceoverlay.prev"));
+
+    // Rollback must also succeed via verified in-place fallback
+    assert(ice::rollback_acf_backup(acf, err));
+    assert(!ice::acf_has_iceoverlay_objs(acf));
+    ice::set_acf_rename_fail_for_tests(false);
+
+    fs::remove_all(tmp, ec);
+    std::cout << "v2.6.3 patcher rename-failure fallback test passed\n";
+}
+
+void test_v263_le_uv_and_fan_disk() {
+    // 1) Sweep wings 0 / 25 / 60 deg: UV stretch <= 1.3 and 60 deg wing gets LE coverage
+    for (float sweep : {0.0f, 25.0f, 60.0f}) {
+        const auto m = ice::eval_leading_edge_uv_for_tests(sweep, 1.5f, 4.0f, 1.0f);
+        std::cout << "  sweep=" << sweep << " deg: covered=" << m.le_vertices_covered
+                  << " max_stretch=" << m.max_uv_stretch << std::endl;
+        assert(m.le_vertices_covered > 0);
+        assert(m.max_uv_stretch <= 1.301f);
+    }
+
+    // 2) Ring cowl seam unwrap: no non-integer s jump across -pi/+pi
+    const auto rm = ice::eval_ring_cowl_uv_for_tests(1.311f, 0.05f, 1.0f);
+    assert(rm.le_vertices_covered > 0);
+    assert(rm.max_s_jump_non_integer < 0.35f);
+    std::cout << "  ring cowl: covered=" << rm.le_vertices_covered
+              << " max_s_step=" << rm.max_s_jump_non_integer << "\n";
+
+    // 3) Synthetic engine lip + fan disk behind lip -> fan disk excluded, lip + horns intact
+    const std::string dir = make_acf_dir("ice_test_v263_engine");
+    {
+        std::ofstream f(dir + "/EngTest.acf");
+        f << "I\n1100 Version\nACF\n";
+        f << "P acf/_cgY 0.0\nP acf/_cgZ 0.0\n";
+        f << "P _obja/0/_v10_att_file_stl body.obj\nP _obja/0/_obj_flags 0\n";
+    }
+    {
+        std::ofstream f(dir + "/objects/body.obj");
+        f << "I\n800\nOBJ\n\n";
+        std::vector<std::array<float, 6>> verts;
+        std::vector<int> idx;
+        auto add_tri = [&](float x0, float y0, float z0, float nx0, float ny0, float nz0,
+                           float x1, float y1, float z1, float nx1, float ny1, float nz1,
+                           float x2, float y2, float z2, float nx2, float ny2, float nz2) {
+            const int base = static_cast<int>(verts.size());
+            verts.push_back({x0, y0, z0, nx0, ny0, nz0});
+            verts.push_back({x1, y1, z1, nx1, ny1, nz1});
+            verts.push_back({x2, y2, z2, nx2, ny2, nz2});
+            idx.push_back(base); idx.push_back(base + 1); idx.push_back(base + 2);
+        };
+        // Inlet lip ring around (-4.956, -1.140, -1.448), r = 1.311 m
+        const float ex = -4.956f, ey = -1.140f, ez = -1.448f, er = 1.311f;
+        for (int i = 0; i < 16; ++i) {
+            const float a0 = 6.2831853f * static_cast<float>(i) / 16.0f;
+            const float a1 = 6.2831853f * static_cast<float>(i + 1) / 16.0f;
+            const float c0 = std::cos(a0), s0 = std::sin(a0);
+            const float c1 = std::cos(a1), s1 = std::sin(a1);
+            add_tri(ex + c0 * er, ey + s0 * er, ez, c0 * 0.3f, s0 * 0.3f, -0.95f,
+                    ex + c1 * er, ey + s1 * er, ez, c1 * 0.3f, s1 * 0.3f, -0.95f,
+                    ex + c1 * (er + 0.15f), ey + s1 * (er + 0.15f), ez + 0.18f, c1 * 0.6f, s1 * 0.6f, -0.8f);
+            // Fan disk deeper than 15 cm behind lip (z = ez + 0.50 m, r = 0.0..0.90 m)
+            add_tri(ex, ey, ez + 0.50f, 0.0f, 0.0f, -1.0f,
+                    ex + c0 * 0.90f, ey + s0 * 0.90f, ez + 0.50f, 0.0f, 0.0f, -1.0f,
+                    ex + c1 * 0.90f, ey + s1 * 0.90f, ez + 0.50f, 0.0f, 0.0f, -1.0f);
+        }
+        // Nose cap triangle (z = -10.0) so nose OBJ is emitted separately
+        add_tri(-0.5f, 0.0f, -10.0f, 0.0f, 0.0f, -1.0f,
+                 0.5f, 0.0f, -10.0f, 0.0f, 0.0f, -1.0f,
+                 0.0f, 0.8f, -10.0f, 0.0f, 0.0f, -1.0f);
+        // Rear tail triangle so length_m is realistic (~20 m)
+        add_tri(-0.5f, 0.0f, 10.0f, 0.0f, 0.0f, -1.0f,
+                 0.5f, 0.0f, 10.0f, 0.0f, 0.0f, -1.0f,
+                 0.0f, 0.8f, 10.0f, 0.0f, 0.0f, -1.0f);
+        for (const auto& v : verts) {
+            f << "VT " << v[0] << " " << v[1] << " " << v[2] << " " << v[3] << " " << v[4] << " " << v[5] << " 0 0\n";
+        }
+        for (int k : idx) f << "IDX " << k << "\n";
+        f << "TRIS 0 " << idx.size() << "\n";
+    }
+    auto scan = ice::scan_acf(dir + "/EngTest.acf");
+    ice::BuildConfig cfg;
+    cfg.min_island_area_m2 = 0.0f;
+    cfg.engines.push_back({-4.956f, -1.140f, -1.448f, 1.311f});
+    auto stats = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(stats.ok);
+    assert(stats.fan_disk_excluded > 0);
+    assert(stats.engines_tris > 0);
+    assert(stats.horn_tris > 0);
+    assert(stats.nose_tris > 0);
+    assert(!stats.nose_stage_paths.empty());
+    std::string eng_obj = read_file(stats.engines_stage_paths.front());
+    std::string nose_obj = read_file(stats.nose_stage_paths.front());
+    assert(eng_obj.find("TEXTURE ../textures/rime_le.png") != std::string::npos);
+    assert(nose_obj.find("TEXTURE ../textures/rime.png") != std::string::npos);
+    std::cout << "v2.6.3 LE UV + fan disk + horns + nose test passed "
+              << "(engines=" << stats.engines_tris
+              << " horns=" << stats.horn_tris
+              << " fan_excl=" << stats.fan_disk_excluded
+              << " nose=" << stats.nose_tris << ")\n";
+}
+
 int main() {
     test_moving_parts();
     test_auto_weather();
@@ -939,8 +1070,8 @@ int main() {
     std::string first = read_file(stats.exterior_stage_paths.front());
     std::string last  = read_file(stats.exterior_stage_paths.back());
     std::string gnd   = read_file(stats.ground_stage_paths.back());
-    assert(first.find("TEXTURE ../textures/rime.png") != std::string::npos);
-    assert(last.find("TEXTURE ../textures/rime.png") != std::string::npos);
+    assert(first.find("TEXTURE ../textures/rime") != std::string::npos);
+    assert(last.find("TEXTURE ../textures/rime") != std::string::npos);
     assert(first.find("ATTR_no_blend ") != std::string::npos);  // v2.5 ring bands (core/mid/fringe)
     assert(last.find("ATTR_no_blend 0.250") != std::string::npos);
     assert(gnd.find("TEXTURE ../textures/frost.png") != std::string::npos);
@@ -973,7 +1104,9 @@ int main() {
     test_v26_nose_and_flanks();
     test_v26_acf_patcher_and_skip();
     test_v261_attached_glass_export();
-    std::cout << "ALL v2.6 TESTS PASSED!\n"
+    test_v263_patcher_rename_failure();
+    test_v263_le_uv_and_fan_disk();
+    std::cout << "ALL v2.6.3 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris
               << " ground_tris=" << stats.ground_frost_tris
               << " glass_tris=" << stats.glass_tris
