@@ -1,5 +1,5 @@
 #pragma once
-// IceOverlay v2.0 - UI contract between main.cpp (simulation side) and the ImGui front-end.
+// IceOverlay v2.6 - UI contract between main.cpp (simulation side) and the ImGui front-end.
 //
 // The UI never touches the simulation directly: main.cpp copies its state into a Model before
 // each UI frame (fill_model), the UI edits the few editable fields and raises one-shot Commands,
@@ -45,7 +45,7 @@ struct Model {
     // ---- read-only for the UI -----------------------------------------------------------
     float live[kZones] = {0.f, 0.f, 0.f};         // current animated level (0..1)
     WeatherView wx;
-    std::string version = "2.5.1";
+    std::string version = "2.6.1";
     std::string aircraft_id;
     std::string profile_text;                     // e.g. "b738.ini" or "auto defaults"
     float cg_y_m = 0.f, cg_z_m = 0.f;

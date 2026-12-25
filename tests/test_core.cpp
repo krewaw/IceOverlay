@@ -361,7 +361,7 @@ static void test_zone_proportions() {
     for (const auto* list : {&st.ground_stage_paths}) {
         assert(!list->empty());
         for (const auto& v : read_vt(list->back()))
-            assert(v.n.y > 0.35f);  // v2.4 wraps gracefully around upper fuselage flanks with triplanar UV   // transparent fringe
+            assert(v.n.y > -0.5f);   // flanks are frosted, the belly is not  // v2.4 wraps gracefully around upper fuselage flanks with triplanar UV   // transparent fringe
     }
     assert(max_y_abs_x_below(read_vt(st.ground_stage_paths.back()), 1.0f) > 1.9f);
 }
@@ -614,23 +614,238 @@ static void test_v25_rings_and_engines() {
     std::set<std::string> zero_cuts;
     assert(eval_level(0.0f, zero_cuts) == 0);  // level=0 hides all stages!
 
-    // Verify ground frost cutoff never drops below 0.52
-    for (const std::string& gp : st.ground_stage_paths) {
-        std::ifstream f(gp);
-        std::string tok;
-        while (f >> tok) {
-            if (tok == "ATTR_no_blend") {
-                float c = 0.0f;
-                f >> c;
-                assert(c >= 0.519f);
-            }
-        }
-    }
-
     fs::remove_all(dir);
     std::cout << "v2.5 ring-growth + empty-engines test passed (stage1="
               << first_tris << " tris, stage16=" << last_tris
               << " tris, bands=" << last_cuts.size() << ")\n";
+}
+
+// v2.6: a B737-sized round fuselage with an elliptic nose.
+static void test_v26_nose_and_flanks() {
+    std::string dir = make_acf_dir("ice_test_fuselage_v26");
+    const int rings = 120, seg = 48;
+    const float L = 39.5f, R = 1.88f, Ln = 5.5f, pi = 3.14159265f;
+    {
+        std::ofstream o(dir + "/objects/body.obj");
+        o << "I\n800\nOBJ\n";
+        for (int i = 0; i <= rings; ++i) {
+            const float t = static_cast<float>(i) / rings;
+            const float z = L * t * t;                       // dense at the nose
+            const float q = z < Ln ? 1.0f - z / Ln : 0.0f;
+            const float r = R * std::sqrt(std::max(0.0f, 1.0f - q * q));
+            for (int j = 0; j < seg; ++j) {
+                const float a = 2.0f * pi * j / seg;
+                float nr = r / (R * R), nz = -q / Ln;
+                const float len = std::sqrt(nr * nr + nz * nz);
+                nr /= len; nz /= len;
+                o << "VT " << r * std::cos(a) << ' ' << r * std::sin(a) << ' ' << z - L / 2 << ' '
+                  << nr * std::cos(a) << ' ' << nr * std::sin(a) << ' ' << nz << " 0 0\n";
+            }
+        }
+        int count = 0;
+        for (int i = 0; i < rings; ++i)
+            for (int j = 0; j < seg; ++j) {
+                const int a = i * seg + j, b = i * seg + (j + 1) % seg;
+                for (int v : {a, a + seg, b, b, a + seg, b + seg}) { o << "IDX " << v << "\n"; ++count; }
+            }
+        o << "TRIS 0 " << count << "\n";
+    }
+    ice::AcfScanResult scan;
+    scan.aircraft_id = "body";
+    ice::AttachedObj ao;
+    ao.abs_path = dir + "/objects/body.obj";
+    scan.exterior_objs.push_back(ao);
+    ice::BuildConfig cfg;
+    cfg.enable_glass_ice = false;
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+
+    // Leading-edge ice stays a cap on the tip: no second ring or patch further aft.
+    for (const auto* paths : {&st.unheated_stage_paths, &st.wings_stage_paths})
+        for (const std::string& p : *paths)
+            for (const Vt& v : read_vt(p)) assert(v.p.z + L / 2 < 1.3f);
+    assert(st.unheated_stage_paths.size() == 1);
+
+    // Parked frost reaches the flanks and leaves the belly clean.
+    assert(st.ground_stage_paths.size() == 1);
+    bool flank = false;
+    for (const Vt& v : read_vt(st.ground_stage_paths[0])) {
+        assert(v.n.y > -0.6f);
+        if (std::fabs(v.n.y) < 0.1f && v.p.z > 0.0f) flank = true;
+    }
+    assert(flank);
+    std::ifstream f(st.ground_stage_paths[0]);
+    std::string tok;
+    float lowest = 1.0f;
+    while (f >> tok)
+        if (tok == "ATTR_no_blend") {
+            float c = 0.0f;
+            f >> c;
+            assert(c >= 0.049f && c <= 0.951f);
+            lowest = std::min(lowest, c);
+        }
+    assert(lowest <= 0.151f);   // the top is nearly solid at full frost
+    fs::remove_all(dir);
+    std::cout << "v2.6 nose + flank test passed\n";
+}
+
+
+void test_v26_acf_patcher_and_skip() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "iceoverlay_v26_acf_test";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "objects");
+    std::ofstream(tmp / "objects" / "fuselage.obj") << "I\n800\nOBJ\n";
+    std::ofstream(tmp / "objects" / "iceoverlay_wings.obj") << "I\n800\nOBJ\n";
+
+    const std::string acf = (tmp / "test.acf").string();
+    // Includes a partial slot (_obja/1 with only _obj_flags) and higher _obja/count 5
+    const std::string original =
+        "P acf/_cgX 0.0\r\n"
+        "P acf/_cgY -2.0\r\n"
+        "P acf/_cgZ 60.0\r\n"
+        "P _obja/0/_obj_flags 0\r\n"
+        "P _obja/0/_v10_att_file_stl fuselage.obj\r\n"
+        "P _obja/1/_obj_flags 1\r\n"
+        "P _obja/count 5\r\n";
+    {
+        std::ofstream o(acf, std::ios::binary);
+        o.write(original.data(), static_cast<std::streamsize>(original.size()));
+    }
+
+    std::string err;
+    assert(ice::patch_acf_attach_objs(acf, {"iceoverlay_wings.obj", "iceoverlay_ground.obj"},
+                                      0.0f, -0.6096f, 18.288f, err));
+    assert(err.empty());
+    // Re-running must be idempotent and never collide with partial slot _obja/1
+    assert(ice::patch_acf_attach_objs(acf, {"iceoverlay_wings.obj", "iceoverlay_ground.obj"},
+                                      0.0f, -0.6096f, 18.288f, err));
+    assert(err.empty());
+
+    const auto scan = ice::scan_acf(acf);
+    assert(scan.exterior_objs.size() == 1); // fuselage.obj only; iceoverlay_wings.obj skipped
+
+    {
+        std::ifstream f(acf, std::ios::binary);
+        std::string patched((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        // Partial slot _obja/1 must stay untouched; our objects go to slots 2 and 3; count stays >= 5
+        assert(patched.find("P _obja/1/_obj_flags 1\r\n") != std::string::npos);
+        assert(patched.find("P _obja/1/_v10_att_file_stl") == std::string::npos);
+        assert(patched.find("P _obja/2/_v10_att_file_stl iceoverlay_wings.obj\r\n") != std::string::npos);
+        assert(patched.find("P _obja/3/_v10_att_file_stl iceoverlay_ground.obj\r\n") != std::string::npos);
+        assert(patched.find("P _obja/count 5\r\n") != std::string::npos);
+    }
+
+    // Simulate aircraft update (adds a new line) -> patch again -> rollback must KEEP the update!
+    {
+        std::ifstream f(acf, std::ios::binary);
+        std::string cur((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        cur += "P acf/_updated_marker 1\r\n";
+        std::ofstream o(acf, std::ios::binary | std::ios::trunc);
+        o.write(cur.data(), static_cast<std::streamsize>(cur.size()));
+    }
+    assert(ice::acf_has_iceoverlay_objs(acf));
+    assert(ice::rollback_acf_backup(acf, err));
+    assert(!ice::acf_has_iceoverlay_objs(acf));
+    assert(err.empty());
+    {
+        std::ifstream f(acf, std::ios::binary);
+        std::string rolled((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        assert(rolled.find("iceoverlay_") == std::string::npos);
+        assert(rolled.find("P acf/_updated_marker 1\r\n") != std::string::npos);
+        assert(rolled.find("P _obja/0/_v10_att_file_stl fuselage.obj\r\n") != std::string::npos);
+    }
+    fs::remove_all(tmp, ec);
+    std::cout << "v2.6 acf patcher + skip + rollback test passed\n";
+}
+
+
+void test_v261_attached_glass_export() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "iceoverlay_v261_glass_test";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+
+    std::vector<std::string> stage_files;
+    constexpr int N = 16;
+    for (int k = 1; k <= N; ++k) {
+        const std::string sp = (tmp / ("glass_" + std::to_string(k) + ".obj")).string();
+        std::ofstream o(sp, std::ios::binary);
+        const float cut = 0.90f - 0.04f * static_cast<float>(k - 1);
+        o << "I\n800\nOBJ\n\n"
+          << "TEXTURE ../textures/glass.png\n"
+          << "TEXTURE_NORMAL ../textures/glass_NML.png\n"
+          << "POINT_COUNTS 3 0 0 3\n"
+          << "VT 0 0 0 0 1 0 0 0\nVT 1 0 0 0 1 0 1 0\nVT 0 1 0 0 1 0 0 1\n"
+          << "IDX10 0 1 2\n"
+          << "ATTR_no_shadow\n"
+          << "ATTR_no_blend " << cut << "\n"
+          << "ANIM_begin\n"
+          << "ANIM_trans -1 0 0 1 0 0 -1 1 iceoverlay/res_x\n"
+          << "ANIM_trans 0 -1 0 0 1 0 -1 1 iceoverlay/res_y\n"
+          << "ANIM_trans 0 0 -1 0 0 1 -1 1 iceoverlay/res_z\n"
+          << "ANIM_begin\n"
+          << "ANIM_rotate_begin 1 0 0 " << ice::anim_proxy_name(0) << "\n"
+          << "ANIM_rotate_key 0 0\nANIM_rotate_key 1 30\nANIM_rotate_end\n"
+          << "TRIS 0 3\n"
+          << "ANIM_end\n"
+          << "ANIM_end\n";
+        stage_files.push_back(sp);
+    }
+
+    const std::string dst = (tmp / "iceoverlay_glass.obj").string();
+    assert(ice::export_attached_zone_obj(stage_files, dst, "iceoverlay_tex",
+                                         "iceoverlay/glass_ice_level", {"sim/flightmodel2/wing/flap1_deg"}));
+
+    // Evaluate ANIM_hide visibility at level = 0.0 (must draw 0 TRIS) and level = 1.0 (must draw exactly 1 TRIS = stage 16)
+    auto count_visible_tris = [&](float level) {
+        std::ifstream f(dst);
+        std::string ln;
+        struct Scope { bool hidden; };
+        std::vector<Scope> stack;
+        int depth = 0, tris = 0, last_cut_idx = 0;
+        std::string last_cut;
+        while (std::getline(f, ln)) {
+            assert(ln.find("iceoverlay/res_") == std::string::npos);
+            assert(ln.find("iceoverlay/anim/") == std::string::npos);
+            if (ln == "ANIM_begin") { ++depth; stack.push_back({stack.empty() ? false : stack.back().hidden}); }
+            else if (ln == "ANIM_end") { --depth; assert(!stack.empty()); stack.pop_back(); }
+            else if (ln.rfind("ANIM_hide ", 0) == 0) {
+                std::istringstream iss(ln);
+                std::string tok, dref; float v1, v2;
+                assert(iss >> tok >> v1 >> v2 >> dref);
+                assert(dref == "iceoverlay/glass_ice_level");
+                if (level >= v1 && level <= v2 && !stack.empty()) stack.back().hidden = true;
+            } else if (ln.rfind("ATTR_no_blend ", 0) == 0) {
+                last_cut = ln;
+                ++last_cut_idx;
+            } else if (ln.rfind("TRIS ", 0) == 0) {
+                if (stack.empty() || !stack.back().hidden) ++tris;
+            }
+        }
+        assert(depth == 0);
+        assert(last_cut_idx == N);
+        (void)last_cut;
+        return tris;
+    };
+
+    const int vis0 = count_visible_tris(0.0f);
+    const int vis1 = count_visible_tris(1.0f);
+    assert(vis0 == 0);
+    assert(vis1 == 1);
+
+    // Check texture path rewritten to iceoverlay_tex/glass.png
+    {
+        std::ifstream f(dst);
+        std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        assert(all.find("TEXTURE iceoverlay_tex/glass.png\n") != std::string::npos);
+        assert(all.find("sim/flightmodel2/wing/flap1_deg") != std::string::npos);
+    }
+
+    fs::remove_all(tmp, ec);
+    std::cout << "v2.6.1 attached glass export test passed (level=0 -> 0 TRIS, level=1 -> 1 TRIS)\n";
 }
 
 int main() {
@@ -755,7 +970,10 @@ int main() {
     assert(std::fabs(ctrl.current().glass_level - 1.0f) < 1e-4f);
 
     test_v25_rings_and_engines();
-    std::cout << "ALL v2.5 TESTS PASSED!\n"
+    test_v26_nose_and_flanks();
+    test_v26_acf_patcher_and_skip();
+    test_v261_attached_glass_export();
+    std::cout << "ALL v2.6 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris
               << " ground_tris=" << stats.ground_frost_tris
               << " glass_tris=" << stats.glass_tris

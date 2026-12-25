@@ -1,4 +1,4 @@
-// IceOverlay v2.5.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.6.1 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -25,6 +25,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -165,6 +167,8 @@ XPLMDataRef g_dref_engines_level  = nullptr;
 XPLMDataRef g_dref_unheated_level = nullptr;
 XPLMDataRef g_dref_ground_frost   = nullptr;
 XPLMDataRef g_dref_glass_ice      = nullptr;
+XPLMDataRef g_dref_cockpit_glass  = nullptr;
+bool        g_attached_mode       = false;
 XPLMDataRef g_dref_stage          = nullptr;
 
 // Sim datarefs (any of them may be missing; missing = neutral value)
@@ -186,6 +190,7 @@ static float get_engines_level_cb(void*)  { return g_controller.current().engine
 static float get_unheated_level_cb(void*) { return g_controller.current().unheated_level; }
 static float get_ground_frost_cb(void*) { return g_controller.current().ground_frost_level; }
 static float get_glass_ice_cb(void*)    { return g_controller.current().glass_level; }
+static float get_cockpit_glass_cb(void*) { return g_controller.current().cockpit_glass_level; }
 static float get_zero_cb(void*)         { return 0.0f; }
 
 void log_msg(const std::string& msg) {
@@ -395,6 +400,7 @@ void rebuild_for_current_aircraft() {
 
     log_msg("Scanning aircraft: " + acf);
     g_last_scan = ice::scan_acf(acf);
+    g_attached_mode = ice::acf_has_iceoverlay_objs(acf);
     g_last_profile = ice::load_aircraft_profile(g_plugin_dir + "/profiles", g_last_scan.aircraft_id, acf);
     g_build_cfg = config_from_profile(g_last_profile);
     // User checkbox controls double-sided cockpit glass frost across all aircraft
@@ -430,7 +436,84 @@ void rebuild_for_current_aircraft() {
                   g_last_scan.aircraft_id.c_str(), g_last_stats.wings_tris, g_last_stats.engines_tris,
                   g_last_stats.unheated_tris, g_last_stats.ground_frost_tris, g_last_stats.glass_tris,
                   g_last_stats.anim_drefs.size());
-    set_status(summary);
+    set_status(g_attached_mode ? (std::string(summary) + " [attached: click Attach to .acf to update objects/]") : summary);
+}
+
+
+void attach_current_aircraft_acf() {
+    namespace fs = std::filesystem;
+    if (!g_last_stats.ok || g_last_scan.acf_path.empty()) {
+        set_status("Attach .acf: build ice cache first");
+        return;
+    }
+    const fs::path obj_dir = fs::u8path(g_last_scan.acf_dir) / "objects";
+    const fs::path dst_tex = obj_dir / "iceoverlay_tex";
+    std::error_code ec;
+    fs::create_directories(dst_tex, ec);
+
+    // Copy textures (including frost.dds) beside objects/ so references work across any Windows drive.
+    const fs::path src_tex = fs::u8path(g_plugin_dir) / "textures";
+    for (const char* tf : {"rime.png", "rime_NML.png", "frost.png", "frost.dds", "frost_NML.png",
+                           "frost_edge.png", "glass.png", "glass_NML.png"}) {
+        const fs::path sp = src_tex / tf;
+        if (fs::exists(sp, ec)) {
+            fs::copy_file(sp, dst_tex / tf, fs::copy_options::overwrite_existing, ec);
+            ec.clear();
+        }
+    }
+
+    struct ZoneExport { const char* name; const char* dref; const std::vector<std::string>* paths; };
+    const ZoneExport zones[] = {
+        {"iceoverlay_wings.obj",    "iceoverlay/wings_level",         &g_last_stats.wings_stage_paths},
+        {"iceoverlay_engines.obj",  "iceoverlay/engines_level",       &g_last_stats.engines_stage_paths},
+        {"iceoverlay_unheated.obj", "iceoverlay/unheated_level",      &g_last_stats.unheated_stage_paths},
+        {"iceoverlay_ground.obj",   "iceoverlay/ground_frost_level",  &g_last_stats.ground_stage_paths},
+        {"iceoverlay_glass.obj",    "iceoverlay/glass_ice_level",     &g_last_stats.glass_stage_paths},
+        {"iceoverlay_cockpit.obj",  "iceoverlay/cockpit_glass_level", &g_last_stats.cockpit_stage_paths},
+    };
+    std::vector<std::string> attached_rels;
+    for (const auto& z : zones) {
+        if (!z.paths || z.paths->empty()) continue;
+        const std::string dst = (obj_dir / z.name).u8string();
+        if (ice::export_attached_zone_obj(*z.paths, dst, "iceoverlay_tex", z.dref, g_last_stats.anim_drefs)) {
+            attached_rels.emplace_back(z.name);
+        }
+    }
+    if (attached_rels.empty()) {
+        set_status("Attach .acf: no OBJ8 files exported");
+        return;
+    }
+    std::string err;
+    if (!ice::patch_acf_attach_objs(g_last_scan.acf_path, attached_rels,
+                                    g_last_scan.cg_x_m,
+                                    g_last_scan.cg_y_m + g_nudge_y,
+                                    g_last_scan.cg_z_m + g_nudge_z, err)) {
+        set_status("Attach .acf failed: " + err);
+        return;
+    }
+    g_attached_mode = true;
+    hide_all_instances();
+    set_status("Attached " + std::to_string(attached_rels.size()) +
+               " OBJ8(s) to .acf (0 jitter). Reload aircraft to activate.");
+}
+
+void rollback_current_aircraft_acf() {
+    namespace fs = std::filesystem;
+    const std::string acf = get_user_acf_path();
+    if (acf.empty()) { set_status("Rollback .acf: no user aircraft"); return; }
+    std::string err;
+    if (!ice::rollback_acf_backup(acf, err)) {
+        set_status("Rollback .acf failed: " + err);
+        return;
+    }
+    const fs::path obj_dir = fs::u8path(acf).parent_path() / "objects";
+    for (const char* name : {"iceoverlay_wings.obj", "iceoverlay_engines.obj", "iceoverlay_unheated.obj",
+                             "iceoverlay_ground.obj", "iceoverlay_glass.obj", "iceoverlay_cockpit.obj"}) {
+        std::error_code ec;
+        fs::remove(obj_dir / name, ec);
+    }
+    g_attached_mode = false;
+    set_status("Removed IceOverlay OBJ8(s) from .acf. Reload aircraft.");
 }
 
 void schedule_rebuild(float delay_s) { g_rebuild_in = (std::max)(delay_s, 0.0f); }
@@ -443,7 +526,8 @@ void on_aircraft_loaded() {
     g_next_check = 0.0f;
     g_auto_builds = 0;
     g_suggest_autofit = false;
-    set_status("Click 'Rebuild ice cache' in Aircraft tab to build.");
+    g_attached_mode = ice::acf_has_iceoverlay_objs(get_user_acf_path());
+    set_status(g_attached_mode ? "Attached mode active (0 jitter). Click 'Rebuild ice cache' to update." : "Click 'Rebuild ice cache' in Aircraft tab to build.");
 }
 
 void rebuild_tick(float dt) {
@@ -478,7 +562,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.3 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.1 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -669,10 +753,11 @@ float flight_loop_cb(float elapsed, float, int, void*) {
         g_anim_values[g_res_idx + 2] = res_body.z;
     }
 
-    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.5.1.
+    // Sub-float residual compensation stays active; 1 Hz Log.txt spam disabled in v2.6.
     (void)g_res_log_timer;
 
     read_anim_values(dt);
+    if (g_attached_mode) { hide_all_instances(); return -1.0f; }
     g_wings.update(out.wings_level, di);
     g_engines.update(out.engines_level, di);
     g_unheated.update(out.unheated_level, di);
@@ -815,6 +900,8 @@ void menu_cb(void*, void* item_ref) {
         case 9: g_controller.ground_frost_opt = !g_controller.ground_frost_opt; save_settings(); break;
         case 10: g_auto_builds = 0; schedule_rebuild(0.0f); break;
         case 11: auto_fit_current_aircraft(); break;
+        case 12: attach_current_aircraft_acf(); break;
+        case 13: rollback_current_aircraft_acf(); break;
         default: break;
     }
 }
@@ -828,7 +915,7 @@ XPLMDataRef register_float(const char* name, XPLMGetDataf_f getter) {
 
 PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     XPLMEnableFeature("XPLM_USE_NATIVE_PATHS", 1);
-    std::strcpy(outName, "IceOverlay");
+    std::strcpy(outName, "IceOverlay v2.6.1");
     std::strcpy(outSig,  "local.iceoverlay.xp11");
     std::strcpy(outDesc, "Visual aircraft and windshield icing for X-Plane 11");
 
@@ -844,6 +931,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_dref_unheated_level = register_float("iceoverlay/unheated_level", get_unheated_level_cb);
     g_dref_ground_frost   = register_float("iceoverlay/ground_frost_level", get_ground_frost_cb);
     g_dref_glass_ice      = register_float("iceoverlay/glass_ice_level", get_glass_ice_cb);
+    g_dref_cockpit_glass  = register_float("iceoverlay/cockpit_glass_level", get_cockpit_glass_cb);
     g_dref_stage          = register_float("iceoverlay/stage_level", get_zero_cb);
     static const char* kResNames[3] = {"iceoverlay/res_x", "iceoverlay/res_y", "iceoverlay/res_z"};
     for (int i = 0; i < 3; ++i) {
@@ -862,12 +950,12 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     }
     find_sim_refs();
 
-    g_menu_item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "IceOverlay", nullptr, 1);
-    g_menu_id   = XPLMCreateMenu("IceOverlay", XPLMFindPluginsMenu(), g_menu_item, menu_cb, nullptr);
+    g_menu_item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "IceOverlay v2.6.1", nullptr, 1);
+    g_menu_id   = XPLMCreateMenu("IceOverlay v2.6.1", XPLMFindPluginsMenu(), g_menu_item, menu_cb, nullptr);
     auto item = [](const char* label, int id) {
         XPLMAppendMenuItem(g_menu_id, label, reinterpret_cast<void*>(static_cast<intptr_t>(id)), 1);
     };
-    item("Open IceOverlay...", 1);
+    item("Open IceOverlay v2.6.1...", 1);
     XPLMAppendMenuSeparator(g_menu_id);
     item("Mode: Auto Weather", 2);
     item("Test Ice: 0% (Off)", 3);
@@ -880,6 +968,9 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     item("Toggle Ground Frost", 9);
     item("Auto-Fit Current Aircraft", 11);
     item("Rebuild Aircraft Cache", 10);
+    XPLMAppendMenuSeparator(g_menu_id);
+    item("Attach to .acf (Zero Jitter)", 12);
+    item("Rollback .acf (Remove Attached)", 13);
 
     iceui::Host host;
     host.fill_model = ui_fill_model;
@@ -893,7 +984,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.5.1 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.1 started. Dir: " + g_plugin_dir);
     return 1;
 }
 
@@ -906,7 +997,7 @@ PLUGIN_API void XPluginStop(void) {
     if (g_menu_item >= 0) { XPLMRemoveMenuItem(XPLMFindPluginsMenu(), g_menu_item); g_menu_item = -1; }
     for (XPLMDataRef& r : g_dref_res) { if (r) XPLMUnregisterDataAccessor(r); r = nullptr; }
     for (XPLMDataRef* r : {&g_dref_ice_level, &g_dref_wings_level, &g_dref_engines_level,
-                           &g_dref_unheated_level, &g_dref_ground_frost, &g_dref_glass_ice, &g_dref_stage}) {
+                           &g_dref_unheated_level, &g_dref_ground_frost, &g_dref_glass_ice, &g_dref_cockpit_glass, &g_dref_stage}) {
         if (*r) XPLMUnregisterDataAccessor(*r);
         *r = nullptr;
     }

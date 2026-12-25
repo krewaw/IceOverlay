@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.6
+- **Nose radome fix**: removed the inverted `nose_env` envelope (`smoothstep` with reversed bounds acted as a step) that caused a blank blue ring and spotted patch around the windshield.
+- **All-sides ground frost**: `ground_field` now wraps smoothly onto fuselage flanks (`wall + top`) while keeping the belly clean; reduced breakup noise to eliminate high-contrast camouflage tiling.
+- **Per-ring frost density & mipmapped `frost.dds`**: per-ring `frost_cutoff` tied to uniform alpha histogram + added `frost.dds` (1.4 MB) to preserve coverage at 20–50 m distances.
+- **ACF attach/rollback foundation (zero-jitter prep)**: added `patch_acf_attach_objs()` / `rollback_acf_backup()` in `acf_parser` (one-time `.acf.bak`, CRLF/LF preservation, idempotent slot reuse, atomic temp-file rename) and skipped `iceoverlay*` objects during `scan_acf()`.
+- **Version sync**: added extensionless `v2.6` marker file in the plugin root and updated UI/report/Auto-Fit strings from `2.5.1`/`2.3` to `2.6`.
+- **Testing status**: v2.6 has NOT been tested in live X-Plane yet (unit tests pass; prior v2.5.1 was tested on Windows 10 64-bit, X-Plane 11.55r2, Vulkan). OpenGL, Linux, and macOS remain untested.
+- After updating, click **Rebuild ice cache**.
+
 ## v2.5.1
 - **Fix freeze/crash on Build ice cache**: switched ring-clipped zones (`_wings`, `_engines`, `_unheated`, `_ground`) from 16 duplicated OBJ8 files per zone to **1 single OBJ8 file per zone** with `ANIM_hide` driven by `iceoverlay/stage_level`. Uses buffered `fwrite` + fast-path unclipped triangles + flat ground frost fast path (~15× less disk/RAM/build time).
 

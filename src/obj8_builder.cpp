@@ -439,7 +439,7 @@ std::uint64_t weld_key(const Vec3& p) {
 }
 
 float smoothstep(float a, float b, float x) {
-    if (b <= a) return x >= b ? 1.0f : 0.0f;
+    if (a == b) return x >= b ? 1.0f : 0.0f;   // a > b is a valid falling transition
     float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
@@ -590,13 +590,6 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
     const float u_blunt = 0.94f * smoothstep(0.48f + 0.35f * shift, 0.92f, wz);
     float u = u_blunt + (u_sharp - u_blunt) * sharp;
 
-    // Smooth continuous nose cone envelope flowing aft toward cockpit windshields
-    if (z_rel < 0.15f && wz > 0.20f) {
-        const float nose_env = smoothstep(0.15f, 0.015f, z_rel);
-        const float u_nose = 0.92f * nose_env * smoothstep(0.20f + 0.3f * shift, 0.80f, wz);
-        u = (std::max)(u, u_nose);
-    }
-
     // Vertical tail fin side-wrap
     const float half_span = (std::max)(b.span_m * 0.5f, 1.0f);
     const bool in_tail_zone = (z_rel > 0.58f) &&
@@ -640,16 +633,17 @@ ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b
     return ExtZone::Unheated;
 }
 
-// Where does parked frost settle? Upper surfaces wrapping gracefully around curved flanks
-// with two-scale position-only noise (~1.7 m and ~0.35 m) to eliminate visible tile repetition.
+// Where does parked frost settle? Full on top, a clearly readable layer on the flanks, none
+// underneath. Position noise is kept low so the flanks do not break up into camouflage.
 float ground_field(const Vec3& p, const Vec3& n, const BuildConfig& cfg) {
     const float shift = cfg.ground_up_min - 0.28f;
-    const float base = smoothstep(0.45f + 0.30f * shift, 0.95f, n.y);
-    const float macro = noise3(mul(p, 1.0f / 1.70f));   // ~1.7 m patches
-    const float micro = noise3(mul(p, 1.0f / 0.35f));   // ~0.35 m organic edge breakup
+    const float wall = 0.5f * smoothstep(-0.45f + shift, -0.02f + shift, n.y);
+    const float top  = 0.5f * smoothstep(0.05f + shift, 0.90f, n.y);
+    const float base = wall + top;
     const float edge_band = base * (1.0f - base) * 4.0f;
-    const float breakup = macro * 0.18f * (0.35f + 0.65f * edge_band) + micro * 0.12f * edge_band;
-    return std::clamp(base + breakup, 0.0f, 1.0f);
+    const float macro = noise3(mul(p, 1.0f / 1.70f));
+    const float micro = noise3(mul(p, 1.0f / 0.35f));
+    return std::clamp(base + (macro * 0.08f + micro * 0.05f) * edge_band, 0.0f, 1.0f);
 }
 
 // Filters candidate triangles by vertex field + prunes tiny disconnected islands.
@@ -1150,6 +1144,17 @@ float ring_thr(int k, int N) {
     return kRingMax + (kRingMin - kRingMax) * f;
 }
 
+// Frost: the cut-off depends on WHERE a ring is (its field value) and on its age. frost.png has a
+// uniform alpha distribution, so coverage = 1 - cutoff. Quantised so neighbouring rings can merge.
+float frost_cutoff(int r, int k, int N) {
+    const float u = 0.5f * (ring_thr(r, N) + ring_thr(r - 1, N));
+    const float f = static_cast<float>(k - 1) / static_cast<float>((std::max)(N - 1, 1));
+    const float density = std::clamp(0.15f + 0.90f * u, 0.0f, 1.0f);
+    const float front = (r >= k) ? 0.45f : (r == k - 1 ? 0.75f : 1.0f);   // soft growth front
+    const float coverage = 0.93f * density * (0.45f + 0.55f * f) * front;
+    return std::clamp(std::round((1.0f - coverage) * 20.0f) / 20.0f, 0.05f, 0.95f);
+}
+
 Vertex lerp_vertex(const Vertex& a, const Vertex& b, float t) {
     Vertex v;
     v.p = add(a.p, mul(sub(b.p, a.p), t));
@@ -1333,34 +1338,36 @@ bool write_ring_stages(const std::string& cache_dir,
             const float lo = (static_cast<float>(k) - 0.5f) / static_cast<float>(N);
             const float hi = (k == N) ? 1000.0f : (static_cast<float>(k) + 0.5f) / static_cast<float>(N);
             const float f = static_cast<float>(k - 1) / static_cast<float>(N - 1);
-            const float core_cut = (zone == ZoneTex::Frost)
-                ? (0.70f + (0.52f - 0.70f) * f)   // Frost never drops below 0.52
-                : (0.55f + (0.25f - 0.55f) * f);
-            const float mid_cut    = std::min(core_cut + 0.20f, 0.95f);
-            const float fringe_cut = std::min(core_cut + 0.40f, 0.95f);
-            const float cuts[3] = {core_cut, mid_cut, fringe_cut};
-            const int rlo[3] = {1, (std::max)(k - 1, 1), k};
-            const int rhi[3] = {k - 2, k - 1, k};
-
-            bool any = false;
-            for (int b = 0; b < 3; ++b) {
-                if (rhi[b] < rlo[b] || rlo[b] > k) continue;
-                const int s0 = rg.first[static_cast<size_t>(rlo[b])];
-                const int s1 = rg.first[static_cast<size_t>(rhi[b] + 1)];
-                if (s1 > s0) { any = true; break; }
+            const float core_cut = 0.55f + (0.25f - 0.55f) * f;
+            // (first ring, last ring, cut-off) - rings are contiguous in the vertex buffer
+            struct Band { int lo, hi; float cut; };
+            std::vector<Band> bands;
+            if (zone == ZoneTex::Frost) {
+                for (int r = 1; r <= k; ++r) {
+                    const float cut = frost_cutoff(r, k, N);
+                    if (!bands.empty() && std::fabs(bands.back().cut - cut) < 0.001f) bands.back().hi = r;
+                    else bands.push_back({r, r, cut});
+                }
+            } else {
+                if (k > 2) bands.push_back({1, k - 2, core_cut});
+                if (k > 1) bands.push_back({k - 1, k - 1, std::min(core_cut + 0.20f, 0.95f)});
+                bands.push_back({k, k, std::min(core_cut + 0.40f, 0.95f)});
             }
+
+            auto range = [&](const Band& bd) {
+                const int s0 = rg.first[static_cast<size_t>(bd.lo)];
+                return std::make_pair(s0, rg.first[static_cast<size_t>(bd.hi + 1)] - s0);
+            };
+            bool any = false;
+            for (const Band& bd : bands) any = any || range(bd).second > 0;
             if (!any) continue;
 
             buf += "ANIM_begin\n";
             appendf("ANIM_hide -1000 %.4f iceoverlay/stage_level\n", lo);
             appendf("ANIM_hide %.4f 1000 iceoverlay/stage_level\n", hi);
-            for (int b = 0; b < 3; ++b) {
-                if (rhi[b] < rlo[b] || rlo[b] > k) continue;
-                const int s0 = rg.first[static_cast<size_t>(rlo[b])];
-                const int s1 = rg.first[static_cast<size_t>(rhi[b] + 1)];
-                if (s1 > s0) {
-                    appendf("ATTR_no_blend %.3f\nTRIS %d %d\n", cuts[b], s0, s1 - s0);
-                }
+            for (const Band& bd : bands) {
+                const auto r = range(bd);
+                if (r.second > 0) appendf("ATTR_no_blend %.3f\nTRIS %d %d\n", bd.cut, r.first, r.second);
             }
             buf += "ANIM_end\n";
         }
@@ -1459,7 +1466,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     const std::string report_path = cache_dir + "/" + scan.aircraft_id + ".report.txt";
     std::ofstream rep(report_path);
     if (rep.is_open()) {
-        rep << "IceOverlay v2.0 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
+        rep << "IceOverlay v2.6.1 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
         rep << "aircraft_id=" << scan.aircraft_id << "\n";
         rep << "cg_m=(" << scan.cg_x_m << ", " << scan.cg_y_m << ", " << scan.cg_z_m << ")\n";
         rep << "profiles=";

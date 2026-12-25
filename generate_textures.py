@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-IceOverlay v2.0 texture generator.
+IceOverlay v2.6 texture generator.
 
 The plugin draws every zone with ONE texture and 16 OBJ files that differ only in the alpha-test
 cutoff (ATTR_no_blend <cutoff>). So the alpha channel is a smooth "growth order" field:
@@ -13,9 +13,10 @@ a pixel appears once the cutoff drops below its alpha. Nothing is semi-transpare
   *_NML.png       normal map (RG), base reflectance (B), gloss (A)
 
 Keep the cutoff ranges in sync with ice::stage_cutoff():
-  rime 0.90..0.25   frost 0.90..0.52   glass 0.90..0.28
+  rime 0.95..0.25   frost 0.95..0.05 (per ring)   glass 0.90..0.28
 """
 import os
+import struct
 import numpy as np
 from PIL import Image
 
@@ -128,23 +129,81 @@ def make_rime():
     save_nml("rime_NML.png", height, 0.10, 0.34, 5.0)
 
 
+def _dxt5(rgba):
+    """Minimal DXT5 (BC3) encoder for one mip level, rgba = uint8 [h, w, 4]."""
+    h, w = rgba.shape[:2]
+    pad = np.pad(rgba, ((0, -h % 4), (0, -w % 4), (0, 0)), mode="wrap")
+    bh, bw = pad.shape[0] // 4, pad.shape[1] // 4
+    blk = pad.reshape(bh, 4, bw, 4, 4).swapaxes(1, 2).reshape(-1, 16, 4).astype(np.int32)
+    out = np.zeros((blk.shape[0], 16), np.uint8)
+
+    a = blk[..., 3]
+    a0, a1 = a.max(1), a.min(1)
+    pal = np.stack([a0, a1] + [((7 - i) * a0 + i * a1) // 7 for i in range(1, 7)], 1)
+    ai = np.abs(a[:, :, None] - pal[:, None, :]).argmin(2).astype(np.uint64)
+    bits = (ai << (3 * np.arange(16, dtype=np.uint64))).sum(1)
+    out[:, 0], out[:, 1] = a0, a1
+    for i in range(6):
+        out[:, 2 + i] = (bits >> np.uint64(8 * i)) & 0xFF
+
+    rgb = blk[..., :3]
+    def pack(c):
+        return ((c[:, 0] >> 3) << 11) | ((c[:, 1] >> 2) << 5) | (c[:, 2] >> 3)
+    def unpack(v):
+        r, g, b = v >> 11, (v >> 5) & 63, v & 31
+        return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], 1)
+    c0, c1 = pack(rgb.max(1)), pack(rgb.min(1))
+    p0, p1 = unpack(c0), unpack(c1)
+    cpal = np.stack([p0, p1, (2 * p0 + p1) // 3, (p0 + 2 * p1) // 3], 1)
+    ci = ((rgb[:, :, None, :] - cpal[:, None, :, :]) ** 2).sum(3).argmin(2).astype(np.uint64)
+    cbits = (ci << (2 * np.arange(16, dtype=np.uint64))).sum(1)
+    out[:, 8], out[:, 9] = c0 & 0xFF, c0 >> 8
+    out[:, 10], out[:, 11] = c1 & 0xFF, c1 >> 8
+    for i in range(4):
+        out[:, 12 + i] = (cbits >> np.uint64(8 * i)) & 0xFF
+    return out.tobytes()
+
+
+def save_dds_keep_coverage(name, rgb, alpha):
+    """DDS with a hand-made mip chain. Plain box filtering pulls alpha towards its mean, so with
+    ATTR_no_blend the frost would turn solid or vanish at a distance. Every level is re-equalised,
+    which keeps coverage = 1 - cutoff at any range."""
+    col, al = np.flipud(rgb).astype(np.float32), np.flipud(alpha).astype(np.float32)
+    levels = []
+    while True:
+        rgba = np.dstack([col, equalize(al) * 255.0 if al.size > 1 else al * 255.0])
+        levels.append(_dxt5(rgba.round().astype(np.uint8)))
+        n = al.shape[0]
+        if n == 1:
+            break
+        col = col.reshape(n // 2, 2, n // 2, 2, 3).mean((1, 3))
+        al = al.reshape(n // 2, 2, n // 2, 2).mean((1, 3))
+    size = rgb.shape[0]
+    head = struct.pack("<4s7I44x", b"DDS ", 124, 0x000A1007, size, size, len(levels[0]), 0, len(levels))
+    head += struct.pack("<2I4s5I", 32, 0x4, b"DXT5", 0, 0, 0, 0, 0)
+    head += struct.pack("<5I", 0x00401008, 0, 0, 0, 0)
+    assert len(head) == 128
+    with open(os.path.join(OUT_DIR, name), "wb") as f:
+        f.write(head + b"".join(levels))
+
+
 def make_frost():
-    f1, f2 = worley(21, 8)                      # ~25 mm clusters at 3.1 mm / px
-    s1, s2 = worley(22, 4)                      # ~12 mm crystals
+    # Fine, even grain with little colour contrast: the density steps come from the cut-offs,
+    # not from blotches in the texture.
+    s1, s2 = worley(22, 4)                      # ~12 mm crystals at 3.1 mm / px
     seeds = (1.0 - np.clip(s1, 0, 1)) * 0.6 + np.clip(s2 - s1, 0, 1) * 0.4
-    patch = spectral(23, 34.0, 34.0)            # ~10 cm density variation
-    broad = spectral(24, 120.0, 120.0)          # weak large-scale variation
-    grain = spectral(25, 1.4, 1.4)
-    field = 1.1 * unit(seeds) * 2.2 + 0.30 * patch + 0.14 * broad + 0.55 * grain - 0.5 * f1
-    a = equalize(field)
+    soft = spectral(23, 12.0, 12.0)             # ~4 cm, very weak
+    grain = spectral(25, 1.6, 1.6)
+    a = equalize(1.3 * unit(seeds) + 0.06 * soft + 0.45 * grain)
     height = unit(seeds + 0.12 * grain)
-    facet = np.clip(0.7 * grain, -1.5, 1.5) / 1.5
-    colour = ramp_colour(0.25 + 0.75 * unit(seeds), facet)
+    facet = np.clip(0.5 * grain, -1.5, 1.5) / 1.5 * 0.5
+    colour = ramp_colour(0.55 + 0.30 * unit(seeds), facet)
     save_rgba("frost.png", colour, a)
+    save_dds_keep_coverage("frost.dds", colour, a)
     # Isotropic tileable edge texture (triplanar UV; spatial edge comes from 3D fBm field)
-    edge_field = equalize(0.85 * unit(seeds) * 2.0 + 0.40 * patch + 0.25 * broad + 0.45 * grain - 0.55 * f1)
+    edge_field = equalize(1.7 * unit(seeds) + 0.10 * soft + 0.45 * grain)
     save_rgba("frost_edge.png", colour, edge_field * 0.88)
-    save_nml("frost_NML.png", height, 0.08, 0.30, 3.5)
+    save_nml("frost_NML.png", height, 0.08, 0.30, 3.0)
 
 
 def make_glass():

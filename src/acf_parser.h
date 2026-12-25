@@ -35,4 +35,34 @@ struct AcfScanResult {
 // converts feet offsets to meters, and separates exterior vs glass vs interior using _obj_flags.
 AcfScanResult scan_acf(const std::string& acf_path);
 
+
+// Safely attaches OBJ8 files to an X-Plane 11 .acf (refreshes <acf>.bak whenever the .acf has
+// no IceOverlay entries, preserves CRLF/LF, avoids partial/occupied slots, never shrinks
+// _obja/count, removes prior iceoverlay* slots on re-run, and writes via filesystem::rename).
+bool patch_acf_attach_objs(const std::string& acf_path,
+                           const std::vector<std::string>& rel_obj_paths,
+                           float cg_x_m, float cg_y_m, float cg_z_m,
+                           std::string& out_error);
+
+// Removes only iceoverlay* _obja entries from <acf> while preserving all other aircraft edits
+// and updates (falls back to nothing if no IceOverlay entries are present).
+bool rollback_acf_backup(const std::string& acf_path, std::string& out_error);
+
+// Returns true if <acf_path> currently has one or more iceoverlay* _obja entries attached.
+bool acf_has_iceoverlay_objs(const std::string& acf_path);
+
+
+// Exports either a single ring-clipped OBJ8 (1 path) or a multi-stage OBJ8 sequence (N paths,
+// e.g. glass/cockpit) into one aircraft-attached OBJ8 with:
+//   - per-zone ANIM_hide dataref (stage_dref)
+//   - native aircraft datarefs replacing iceoverlay/anim/<idx>
+//   - iceoverlay/res_x/y/z stripped
+//   - TEXTURE / TEXTURE_NORMAL rewritten to <tex_subdir>/<filename>
+//   - verified ANIM_begin / ANIM_end balance (anim_depth == 0)
+bool export_attached_zone_obj(const std::vector<std::string>& src_paths,
+                              const std::string& dst_obj,
+                              const std::string& tex_subdir,
+                              const std::string& stage_dref,
+                              const std::vector<std::string>& native_drefs);
+
 } // namespace ice
