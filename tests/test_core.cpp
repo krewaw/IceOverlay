@@ -610,7 +610,9 @@ static void test_v25_rings_and_engines() {
         if (k == cfg.stage_count) { last_tris = nt; last_cuts = cuts; }
     }
     assert(last_tris > first_tris);       // ice actually expands from stage 1 to stage 16!
-    assert(last_cuts.size() >= 2);        // core / mid / fringe bands present!
+    assert(!last_cuts.empty());           // ice aft of 30 cm is clipped, so outer bands may be empty
+    // v2.6.6: rime_le.png V is not tileable, so every wing vertex must stay inside the strip.
+    for (const Vt& v : read_vt(st.wings_stage_paths[0])) assert(v.t >= 0.0039f && v.t <= 0.9961f);
     std::set<std::string> zero_cuts;
     assert(eval_level(0.0f, zero_cuts) == 0);  // level=0 hides all stages!
 
@@ -660,16 +662,16 @@ static void test_v26_nose_and_flanks() {
     auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
     assert(st.ok);
 
-    // v2.6.4: Nose ice wraps back along the cheeks/chin/brow without extending past the nose cone zone (~0.19*L).
+    // v2.6.6: nose ice is a compact radome cap (no cheeks / windshield / doors).
     float max_nose_aft = 0.0f;
     for (const auto* paths : {&st.nose_stage_paths, &st.unheated_stage_paths, &st.wings_stage_paths})
         for (const std::string& p : *paths)
             for (const Vt& v : read_vt(p)) {
                 const float aft = v.p.z + L / 2;
-                assert(aft < 0.19f * L);
+                assert(aft < 1.35f);
                 max_nose_aft = (std::max)(max_nose_aft, aft);
             }
-    assert(max_nose_aft > 1.3f);
+    assert(max_nose_aft > 0.3f);
     assert(st.nose_stage_paths.size() == 1 || st.unheated_stage_paths.size() == 1);
 
     // Parked frost reaches the flanks and leaves the belly clean.
@@ -978,7 +980,7 @@ void test_v263_le_uv_and_fan_disk() {
     std::string eng_obj = read_file(stats.engines_stage_paths.front());
     std::string nose_obj = read_file(stats.nose_stage_paths.front());
     assert(eng_obj.find("TEXTURE ../textures/rime_le.png") != std::string::npos);
-    assert(nose_obj.find("TEXTURE ../textures/rime.png") != std::string::npos);
+    assert(nose_obj.find("TEXTURE ../textures/rime_le.png") != std::string::npos);
     std::cout << "v2.6.3 LE UV + fan disk + horns + nose test passed "
               << "(engines=" << stats.engines_tris
               << " horns=" << stats.horn_tris

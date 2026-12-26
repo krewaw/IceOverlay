@@ -164,6 +164,9 @@ def _dxt5(rgba):
     return out.tobytes()
 
 
+FLOOR = 0.10    # frost alpha never drops below this: the settled core (cut-off 0.06) has no pinholes
+
+
 def save_dds_keep_coverage(name, rgb, alpha):
     """DDS with a hand-made mip chain. Plain box filtering pulls alpha towards its mean, so with
     ATTR_no_blend the frost would turn solid or vanish at a distance. Every level is re-equalised,
@@ -171,7 +174,7 @@ def save_dds_keep_coverage(name, rgb, alpha):
     col, al = np.flipud(rgb).astype(np.float32), np.flipud(alpha).astype(np.float32)
     levels = []
     while True:
-        rgba = np.dstack([col, equalize(al) * 255.0 if al.size > 1 else al * 255.0])
+        rgba = np.dstack([col, (FLOOR + (1.0 - FLOOR) * equalize(al)) * 255.0 if al.size > 1 else al * 255.0])
         levels.append(_dxt5(rgba.round().astype(np.uint8)))
         n = al.shape[0]
         if n == 1:
@@ -188,22 +191,18 @@ def save_dds_keep_coverage(name, rgb, alpha):
 
 
 def make_frost():
-    # Fine, even grain with little colour contrast: the density steps come from the cut-offs,
-    # not from blotches in the texture.
-    s1, s2 = worley(22, 4)                      # ~12 mm crystals at 3.1 mm / px
-    seeds = (1.0 - np.clip(s1, 0, 1)) * 0.6 + np.clip(s2 - s1, 0, 1) * 0.4
-    soft = spectral(23, 12.0, 12.0)             # ~4 cm, very weak
-    grain = spectral(25, 1.6, 1.6)
-    a = equalize(1.3 * unit(seeds) + 0.06 * soft + 0.45 * grain)
-    height = unit(seeds + 0.12 * grain)
-    facet = np.clip(0.5 * grain, -1.5, 1.5) / 1.5 * 0.5
-    colour = ramp_colour(0.55 + 0.30 * unit(seeds), facet)
-    save_rgba("frost.png", colour, a)
+    # Settled snow: matte, nearly flat white. Alpha has only LARGE features (8-40 cm at 3.1 mm/px),
+    # so the alpha test cuts coherent patches instead of per-pixel "dandruff".
+    broad = spectral(23, 60.0, 60.0)
+    mid = spectral(22, 24.0, 24.0)
+    a = equalize(broad + 0.45 * mid)
+    height = unit(spectral(25, 18.0, 18.0) + 0.5 * mid)
+    tone = unit(broad)
+    colour = np.dstack([228 + 6 * tone, 232 + 5 * tone, 238 + 4 * tone])
+    save_rgba("frost.png", colour, FLOOR + (1.0 - FLOOR) * a)
     save_dds_keep_coverage("frost.dds", colour, a)
-    # Isotropic tileable edge texture (triplanar UV; spatial edge comes from 3D fBm field)
-    edge_field = equalize(1.7 * unit(seeds) + 0.10 * soft + 0.45 * grain)
-    save_rgba("frost_edge.png", colour, edge_field * 0.88)
-    save_nml("frost_NML.png", height, 0.08, 0.30, 3.0)
+    save_rgba("frost_edge.png", colour, a * 0.88)
+    save_nml("frost_NML.png", height, 0.05, 0.12, 2.0)
 
 
 def make_glass():

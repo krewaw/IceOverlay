@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.6.6
+- Attached-mode guard: writes `objects/iceoverlay_tex/version.txt`, warns when attached files are outdated/unknown, skips unchanged textures (size + mtime), and shows clear 2-step `Rebuild -> Developer -> Reload the Current Aircraft and Art` prompts.
+- Cleanup: removed unused variable `dom` warning in `src/obj8_builder.cpp`.
+- Fixed torn strips on wings, winglets and tail: triangles without a leading-edge coordinate no longer fall back to world-space UVs on the non-tileable `rime_le.png`; long triangles are clipped 30 cm aft of the stagnation line.
+- Removed leading-edge seeds on aft-facing components (ice on trailing edges).
+- Nose: replaced the v2.6.4 cheek/brow wrap-around with a compact radome cap (solid material, no speckled `rime.png`).
+- Thickness profile along the normal (about 3 cm, up to 4 cm on large radii) replaces the duplicated horn strip.
+- Parked frost: coherent snow-like cover instead of per-pixel grain; 3 cut-off bands; skipped inside engine inlets when `engine =` is set in the profile.
+- A320: inlet/fan exclusion still needs `engine =` lines in `toliss_airbus.ini` (not included).
+- Not yet tested in live X-Plane.
+
 ## v2.6.5
 - Fixed missing `rime_le.png` and `rime_le_NML.png` during `Attach to .acf`: unified all 10 texture filenames into `ice::attached_texture_files()` and logged missing/failed copies.
 - Auto-sync on `Rebuild ice cache`: when attached (zero-jitter) mode is active, rebuilding now overwrites `objects/*.obj` and `objects/iceoverlay_tex/*` automatically (just click `Developer -> Reload the Current Aircraft and Art` afterward).

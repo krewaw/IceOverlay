@@ -1,0 +1,17 @@
+IceOverlay v2.6.6
+
+What changed:
+- No more torn ice strips on wings, winglets and tail.
+- Nose ice is a compact radome cap (doors and windows stay clean).
+- Streamlined thickness profile on leading edges and inlet lips.
+- Parked snow is a coherent matte cover without pixel speckle.
+
+Testing status:
+- Unit tests pass.
+- Not yet tested in live X-Plane.
+
+Attached-mode protection & guidance:
+- Added objects/iceoverlay_tex/version.txt marker and outdated-version warning on aircraft load.
+- Shared sync_attached_files() skips unchanged textures (size + timestamp) to avoid redundant ~18 MB rewrites.
+- Clear 2-step status prompts: 1) Rebuild ice cache  2) Developer -> Reload the Current Aircraft and Art.
+- Removed unused variable warning in obj8_builder.cpp.

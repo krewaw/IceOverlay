@@ -1,11 +1,11 @@
-IceOverlay v2.6.5 - Visual Icing Plugin for X-Plane 11
+IceOverlay v2.6.6 - Visual Icing Plugin for X-Plane 11
 
 Visual aircraft icing, ground frost, and windshield frost overlay plugin for X-Plane 11.55 (no system shader edits).
 
 Status
 - Tested baseline (v2.6.3): Windows 10 (64-bit), X-Plane 11.55r2, Vulkan. Zero-jitter .acf attachment, clean engine inlets, and real-time sliders verified.
 - Untested: OpenGL, Linux, macOS (feedback welcome).
-- v2.6.5 is not yet tested in live X-Plane (unit tests pass).
+- v2.6.6 is not yet tested in live X-Plane (unit tests pass).
 - Provided as-is under GPL-3.0. Built with AI assistance; in-sim testing done in X-Plane 11.55.
 
 Features
@@ -22,7 +22,7 @@ Installation
 1. Download IceOverlay-v*.zip from GitHub Releases.
 2. Extract the IceOverlay folder into:
    X-Plane 11/Resources/plugins/IceOverlay/
-3. Make sure 64/, textures/, profiles/, cache/, and the version file (v2.6.5) are inside.
+3. Make sure 64/, textures/, profiles/, cache/, and the version file (v2.6.6) are inside.
 
 Usage
 1. Open Plugins -> IceOverlay -> Open IceOverlay...
