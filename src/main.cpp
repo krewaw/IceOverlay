@@ -1,4 +1,4 @@
-// IceOverlay v2.6.4 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.6.5 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -437,7 +437,55 @@ void rebuild_for_current_aircraft() {
                   g_last_scan.aircraft_id.c_str(), g_last_stats.wings_tris, g_last_stats.engines_tris,
                   g_last_stats.unheated_tris, g_last_stats.ground_frost_tris, g_last_stats.glass_tris,
                   g_last_stats.anim_drefs.size());
-    set_status(g_attached_mode ? (std::string(summary) + " [attached: click Attach to .acf to update objects/]") : summary);
+    if (g_attached_mode) {
+        namespace fs = std::filesystem;
+        std::vector<std::string> synced;
+        int missing_tex = 0;
+        const fs::path obj_dir = fs::u8path(g_last_scan.acf_dir) / "objects";
+        const fs::path dst_tex = obj_dir / "iceoverlay_tex";
+        std::error_code ec;
+        fs::create_directories(dst_tex, ec);
+        const fs::path src_tex = fs::u8path(g_plugin_dir) / "textures";
+        for (const std::string& tf : ice::attached_texture_files()) {
+            const fs::path sp = src_tex / tf;
+            if (!fs::exists(sp, ec)) {
+                ++missing_tex;
+                log_msg("Warning: missing texture in plugin folder: " + tf);
+                ec.clear();
+                continue;
+            }
+            fs::copy_file(sp, dst_tex / tf, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                ++missing_tex;
+                log_msg("Warning: failed to copy texture " + tf + ": " + ec.message());
+                ec.clear();
+            }
+        }
+        struct ZoneExport { const char* name; const char* dref; const std::vector<std::string>* paths; };
+        const ZoneExport zones[] = {
+            {"iceoverlay_wings.obj",    "iceoverlay/wings_level",         &g_last_stats.wings_stage_paths},
+            {"iceoverlay_engines.obj",  "iceoverlay/engines_level",       &g_last_stats.engines_stage_paths},
+            {"iceoverlay_nose.obj",     "iceoverlay/unheated_level",      &g_last_stats.nose_stage_paths},
+            {"iceoverlay_unheated.obj", "iceoverlay/unheated_level",      &g_last_stats.unheated_stage_paths},
+            {"iceoverlay_ground.obj",   "iceoverlay/ground_frost_level",  &g_last_stats.ground_stage_paths},
+            {"iceoverlay_glass.obj",    "iceoverlay/glass_ice_level",     &g_last_stats.glass_stage_paths},
+            {"iceoverlay_cockpit.obj",  "iceoverlay/cockpit_glass_level", &g_last_stats.cockpit_stage_paths},
+        };
+        for (const auto& z : zones) {
+            if (!z.paths || z.paths->empty()) continue;
+            const std::string dst = (obj_dir / z.name).u8string();
+            if (ice::export_attached_zone_obj(*z.paths, dst, "iceoverlay_tex", z.dref, g_last_stats.anim_drefs)) {
+                synced.emplace_back(z.name);
+            }
+        }
+        std::string tail = " [objects/ updated (" + std::to_string(synced.size()) + " OBJ8s)";
+        if (missing_tex > 0) tail += ", " + std::to_string(missing_tex) + " missing tex";
+        tail += " - reload aircraft in Developer menu]";
+        set_status(std::string(summary) + tail);
+        log_msg("Synced attached objects/ and textures (" + std::to_string(synced.size()) + " OBJ8s, missing_tex=" + std::to_string(missing_tex) + ")");
+    } else {
+        set_status(summary);
+    }
 }
 
 
@@ -452,13 +500,18 @@ void attach_current_aircraft_acf() {
     std::error_code ec;
     fs::create_directories(dst_tex, ec);
 
-    // Copy textures (including frost.dds) beside objects/ so references work across any Windows drive.
+    // Copy all plugin textures (including rime_le* and frost.dds) beside objects/ across any drive.
     const fs::path src_tex = fs::u8path(g_plugin_dir) / "textures";
-    for (const char* tf : {"rime.png", "rime_NML.png", "frost.png", "frost.dds", "frost_NML.png",
-                           "frost_edge.png", "glass.png", "glass_NML.png"}) {
+    for (const std::string& tf : ice::attached_texture_files()) {
         const fs::path sp = src_tex / tf;
-        if (fs::exists(sp, ec)) {
-            fs::copy_file(sp, dst_tex / tf, fs::copy_options::overwrite_existing, ec);
+        if (!fs::exists(sp, ec)) {
+            log_msg("Warning: missing texture in plugin folder: " + tf);
+            ec.clear();
+            continue;
+        }
+        fs::copy_file(sp, dst_tex / tf, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            log_msg("Warning: failed to copy texture " + tf + ": " + ec.message());
             ec.clear();
         }
     }
@@ -514,6 +567,10 @@ void rollback_current_aircraft_acf() {
         std::error_code ec;
         fs::remove(obj_dir / name, ec);
     }
+    {
+        std::error_code ec;
+        fs::remove_all(obj_dir / "iceoverlay_tex", ec);
+    }
     g_attached_mode = false;
     set_status("Removed IceOverlay OBJ8(s) from .acf. Reload aircraft.");
 }
@@ -529,7 +586,7 @@ void on_aircraft_loaded() {
     g_auto_builds = 0;
     g_suggest_autofit = false;
     g_attached_mode = ice::acf_has_iceoverlay_objs(get_user_acf_path());
-    set_status(g_attached_mode ? "Attached mode active (0 jitter). Click 'Rebuild ice cache' to update." : "Click 'Rebuild ice cache' in Aircraft tab to build.");
+    set_status(g_attached_mode ? "Attached mode active (0 jitter). Rebuild ice cache updates objects/ (then reload aircraft)." : "Click 'Rebuild ice cache' in Aircraft tab to build.");
 }
 
 void rebuild_tick(float dt) {
@@ -564,7 +621,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.4 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.5 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -987,7 +1044,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.6.4 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.5 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

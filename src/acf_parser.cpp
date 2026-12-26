@@ -660,4 +660,14 @@ bool export_attached_zone_obj(const std::vector<std::string>& src_paths,
     return write_file_atomic(dst_obj, out_buf, err);
 }
 
+const std::vector<std::string>& attached_texture_files() {
+    static const std::vector<std::string> kFiles = {
+        "rime.png", "rime_NML.png",
+        "rime_le.png", "rime_le_NML.png",
+        "frost.png", "frost.dds", "frost_NML.png", "frost_edge.png",
+        "glass.png", "glass_NML.png",
+    };
+    return kFiles;
+}
+
 } // namespace ice

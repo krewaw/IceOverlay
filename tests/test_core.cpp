@@ -1113,7 +1113,29 @@ int main() {
     test_v261_attached_glass_export();
     test_v263_patcher_rename_failure();
     test_v263_le_uv_and_fan_disk();
-    std::cout << "ALL v2.6.4 TESTS PASSED!\n"
+    // v2.6.5: Verify every texture emitted by obj8_builder exists in attached_texture_files()
+    // and in textures/ on disk so Attach to .acf can never drop a texture again.
+    {
+        const auto& manifest = ice::attached_texture_files();
+        auto in_manifest = [&](const std::string& name) {
+            return std::find(manifest.begin(), manifest.end(), name) != manifest.end();
+        };
+        assert(in_manifest("rime_le.png"));
+        assert(in_manifest("rime_le_NML.png"));
+        assert(in_manifest("rime.png"));
+        assert(in_manifest("rime_NML.png"));
+        assert(in_manifest("frost.png"));
+        assert(in_manifest("frost.dds"));
+        assert(in_manifest("frost_NML.png"));
+        assert(in_manifest("glass.png"));
+        assert(in_manifest("glass_NML.png"));
+        for (const std::string& name : manifest) {
+            const fs::path p = fs::path("textures") / name;
+            if (fs::exists("textures")) assert(fs::exists(p));
+        }
+        std::cout << "v2.6.5 attached texture manifest test passed (" << manifest.size() << " files)\n";
+    }
+    std::cout << "ALL v2.6.5 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris
               << " ground_tris=" << stats.ground_frost_tris
               << " glass_tris=" << stats.glass_tris

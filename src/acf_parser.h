@@ -65,6 +65,9 @@ bool export_attached_zone_obj(const std::vector<std::string>& src_paths,
                               const std::string& stage_dref,
                               const std::vector<std::string>& native_drefs);
 
+// Single authoritative list of texture filenames copied into <acf_dir>/objects/iceoverlay_tex/.
+const std::vector<std::string>& attached_texture_files();
+
 // Test-only seam: forces std::filesystem::rename failure inside write_file_atomic().
 void set_acf_rename_fail_for_tests(bool fail);
 

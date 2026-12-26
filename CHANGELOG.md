@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.6.5
+- Fixed missing `rime_le.png` and `rime_le_NML.png` during `Attach to .acf`: unified all 10 texture filenames into `ice::attached_texture_files()` and logged missing/failed copies.
+- Auto-sync on `Rebuild ice cache`: when attached (zero-jitter) mode is active, rebuilding now overwrites `objects/*.obj` and `objects/iceoverlay_tex/*` automatically (just click `Developer -> Reload the Current Aircraft and Art` afterward).
+- Rollback now also deletes `objects/iceoverlay_tex/`.
+- Clarified aircraft-load status text for attached mode.
+- Added unit test verifying `attached_texture_files()` against `textures/` on disk.
+- Not yet tested in live X-Plane (prior v2.6.3 tested on Windows 10 64-bit, X-Plane 11.55r2, Vulkan).
+
 ## v2.6.4
 - Matte milky-white leading-edge ice: replaced the glossy dark blue-gray crest in `rime_le.png` / `rime_le_NML.png` with matte white rime ice (`GLOBAL_specular 0.18`) and soft aft airflow streaks.
 - Removed floating wing slab: restricted horn-strip displacement (`+dh`) to tight-curvature leading edges (`kappa > 1.8`) and engine inlet lips.
