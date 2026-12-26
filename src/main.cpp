@@ -473,8 +473,7 @@ std::vector<std::string> sync_attached_files(int& out_missing_tex, int& out_copi
     }
     if (!exported.empty()) {
         std::ofstream vf(dst_tex / "version.txt", std::ios::trunc);
-        if (vf.is_open()) vf << kPluginVersion << "
-";
+        if (vf.is_open()) vf << kPluginVersion << "\n";
     }
     return exported;
 }
