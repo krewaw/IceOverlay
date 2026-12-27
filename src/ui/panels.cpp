@@ -185,6 +185,14 @@ void tab_aircraft(Model& m, Commands& c) {
     ImGui::SameLine();
     if (ImGui::Button("Rebuild ice cache", size)) c.rebuild = true;
     ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kWarn, "Warning: rebuild freezes the simulator while it works. On a large aircraft "
+                              "this can take minutes - do not close X-Plane.");
+    ImGui::TextUnformatted("How to update the ice:");
+    ImGui::TextUnformatted("1. Press Rebuild ice cache and wait.");
+    ImGui::TextUnformatted("2. Top menu: Developer -> Reload the Current Aircraft and Art.");
+    ImGui::TextUnformatted("First time only: after step 1 use Plugins -> IceOverlay -> Attach to .acf, then step 2.");
+    ImGui::PopTextWrapPos();
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(kMuted, "Auto-Fit writes profiles/<aircraft>.ini from the measured size of the model. "
                                "Rebuild reads the aircraft files again.");
     ImGui::PopTextWrapPos();

@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.6.7
+- Window frost: skips "glass" surfaces that are too large or too broken to be a window (likely cause of speckle over the nose and very slow rebuilds); only nearby frame segments are tested per triangle.
+- Engine inlet lips: one solid ring with a clean aft edge and a lower (15 mm) profile.
+- Parked frost: much thinner on the flanks.
+- Aircraft tab: rebuild warning and numbered update steps; status shows the build time.
+- Not yet tested in live X-Plane.
+
 ## v2.6.6
 - Attached-mode guard: writes `objects/iceoverlay_tex/version.txt`, warns when attached files are outdated/unknown, skips unchanged textures (size + mtime), and shows clear 2-step `Rebuild -> Developer -> Reload the Current Aircraft and Art` prompts.
 - Cleanup: removed unused variable `dom` warning in `src/obj8_builder.cpp`.

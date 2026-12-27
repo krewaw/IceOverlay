@@ -1,4 +1,4 @@
-// IceOverlay v2.6.6 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
+// IceOverlay v2.6.7 - lightweight X-Plane 11 (Vulkan & OpenGL) visual icing plugin.
 // Plugin glue: datarefs, deferred/automatic cache rebuild, OBJ instances, menu and the UI bridge.
 // Icing physics lives in ice_logic.cpp, geometry in obj8_builder.cpp, the window in ui/.
 
@@ -20,6 +20,7 @@
 #include "XPLMUtilities.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -393,7 +394,7 @@ void read_anim_values(float dt) {
     }
 }
 
-constexpr const char* kPluginVersion = "2.6.6";
+constexpr const char* kPluginVersion = "2.6.7";
 
 std::string read_attached_version(const std::string& acf_path) {
     namespace fs = std::filesystem;
@@ -479,6 +480,7 @@ std::vector<std::string> sync_attached_files(int& out_missing_tex, int& out_copi
 }
 
 void rebuild_for_current_aircraft() {
+    const auto build_start = std::chrono::steady_clock::now();
     destroy_instances();
     const std::string acf = get_user_acf_path();
     if (acf.empty()) { set_status("No user aircraft yet"); return; }
@@ -522,6 +524,11 @@ void rebuild_for_current_aircraft() {
                   g_last_scan.aircraft_id.c_str(), g_last_stats.wings_tris, g_last_stats.engines_tris,
                   g_last_stats.unheated_tris, g_last_stats.ground_frost_tris, g_last_stats.glass_tris,
                   g_last_stats.anim_drefs.size());
+    const long build_s = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - build_start).count());
+    std::snprintf(summary + std::strlen(summary), sizeof(summary) - std::strlen(summary),
+                  " | built in %ld s", build_s);
+    log_msg("Ice cache built in " + std::to_string(build_s) + " s");
     if (g_attached_mode) {
         int missing_tex = 0, copied_tex = 0;
         const auto synced = sync_attached_files(missing_tex, copied_tex);
@@ -644,7 +651,7 @@ void auto_fit_current_aircraft() {
     const int off_tenths = static_cast<int>(std::lround(std::clamp(6.0f + span * 0.06f, 6.0f, 10.0f) * 10.0f));
     const int tile_c = static_cast<int>(std::lround(std::clamp(rel, 0.6f, 1.5f) * 100.0f));
     const int gnd_c  = static_cast<int>(std::lround(std::clamp(3.2f * rel, 1.8f, 4.5f) * 100.0f));
-    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.6 for %s (span %d m, length %d m)\n",
+    std::fprintf(f, "# Auto-fitted by IceOverlay 2.6.7 for %s (span %d m, length %d m)\n",
                  g_last_scan.aircraft_id.c_str(), static_cast<int>(std::lround(span)),
                  static_cast<int>(std::lround(g_last_stats.length_m)));
     std::fprintf(f, "offset_mm          = %d.%d\n", off_tenths / 10, off_tenths % 10);
@@ -1067,7 +1074,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     g_fl_id = XPLMCreateFlightLoop(&fl);
     XPLMScheduleFlightLoop(g_fl_id, -1.0f, 1);
 
-    log_msg("v2.6.6 started. Dir: " + g_plugin_dir);
+    log_msg("v2.6.7 started. Dir: " + g_plugin_dir);
     return 1;
 }
 

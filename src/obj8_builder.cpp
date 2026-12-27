@@ -984,7 +984,7 @@ void fill_ring_cowl_uv(const EngineNacelle& e, const Vec3& p, float tile_scale_m
 // underneath. Position noise is kept low so the flanks do not break up into camouflage.
 float ground_field(const Vec3& p, const Vec3& n, const BuildConfig& cfg) {
     const float shift = cfg.ground_up_min - 0.28f;
-    const float wall = 0.5f * smoothstep(-0.45f + shift, -0.02f + shift, n.y);
+    const float wall = 0.5f * smoothstep(-0.20f + shift, 0.30f + shift, n.y);
     const float top  = 0.5f * smoothstep(0.05f + shift, 0.90f, n.y);
     const float base = wall + top;
     const float edge_band = base * (1.0f - base) * 4.0f;
@@ -1258,7 +1258,7 @@ std::vector<Seg> pane_outline(const std::vector<Tri>& tris, const std::vector<in
 
 // Panes in front of `cockpit_z` go to `cockpit`, the rest to `cabin`.
 void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildConfig& cfg, float cockpit_z,
-                      OutMesh& cabin, OutMesh& cockpit) {
+                      OutMesh& cabin, OutMesh& cockpit, size_t& rejected) {
     const size_t n = tris.size();
     std::vector<Vec3> fu(n);
     std::vector<char> ok(n, 0);
@@ -1291,6 +1291,27 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
 
         const std::vector<Seg> outline = pane_outline(tris, ids);
         if (outline.empty()) continue;
+        // A window is compact and has a simple frame. "Glass" objects can also hold reflection
+        // shells wrapped over the nose; frosting those paints speckle everywhere and takes minutes.
+        {
+            Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            for (int i : ids)
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3& p = tris[static_cast<size_t>(i)].v[k].p;
+                    lo = {(std::min)(lo.x, p.x), (std::min)(lo.y, p.y), (std::min)(lo.z, p.z)};
+                    hi = {(std::max)(hi.x, p.x), (std::max)(hi.y, p.y), (std::max)(hi.z, p.z)};
+                }
+            const Vec3 ext = sub(hi, lo);
+            const float diag = std::sqrt(dot(ext, ext));
+            float frame = 0.0f;
+            for (const Seg& s : outline) {
+                const Vec3 e = sub(s.b, s.a);
+                frame += std::sqrt(dot(e, e));
+            }
+            const bool too_big = area > 2.5f || (std::max)({ext.x, ext.y, ext.z}) > 1.8f;
+            const bool broken  = frame > 6.0f * diag + 0.5f;     // far more border than a frame has
+            if (too_big || broken) { ++rejected; continue; }
+        }
 
         const Vec3 up = (std::fabs(pn.y) > 0.9f) ? Vec3{0.0f, 0.0f, -1.0f} : Vec3{0.0f, 1.0f, 0.0f};
         const Vec3 au = normalize(cross(up, pn));
@@ -1336,6 +1357,13 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
             }
             const int nsub = std::clamp(static_cast<int>(std::ceil(longest / step)), 1, 40);
 
+            // Only frame segments that can reach this triangle matter (same result, far faster).
+            std::vector<Seg> near;
+            const Vec3 tc = mul(add(add(p[0], p[1]), p[2]), 1.0f / 3.0f);
+            for (const Seg& s : outline)
+                if (seg_distance(tc, s) <= longest + rim) near.push_back(s);
+            if (near.empty()) continue;                          // clear centre of a pane
+
             subdivide(nsub, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 Vec3 q[3];
@@ -1344,15 +1372,15 @@ void build_glass_mesh(const std::vector<Tri>& tris, float winding, const BuildCo
                 for (int k = 0; k < 3; ++k) {
                     q[k] = lerp3(p[0], p[1], p[2], w[k].x, w[k].y, w[k].z);
                     float d = 1e30f;
-                    for (const Seg& s : outline) d = (std::min)(d, seg_distance(q[k], s));
+                    for (const Seg& s : near) d = (std::min)(d, seg_distance(q[k], s));
                     u[k] = std::clamp(1.0f - d / rim, 0.0f, 1.0f);
                     mid = add(mid, mul(q[k], 1.0f / 3.0f));
                 }
                 if ((std::max)({u[0], u[1], u[2]}) <= 0.02f) return;   // clear centre
 
-                const Seg* nearest = &outline.front();
+                const Seg* nearest = &near.front();
                 float best = 1e30f;
-                for (const Seg& s : outline) {
+                for (const Seg& s : near) {
                     const float d = seg_distance(mid, s);
                     if (d < best) { best = d; nearest = &s; }
                 }
@@ -1813,7 +1841,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     const std::string report_path = cache_dir + "/" + scan.aircraft_id + ".report.txt";
     std::ofstream rep(report_path);
     if (rep.is_open()) {
-        rep << "IceOverlay v2.6.6 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
+        rep << "IceOverlay v2.6.7 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
         rep << "aircraft_id=" << scan.aircraft_id << "\n";
         rep << "cg_m=(" << scan.cg_x_m << ", " << scan.cg_y_m << ", " << scan.cg_z_m << ")\n";
         rep << "profiles=";
@@ -2014,7 +2042,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                     v[k].t = t_m / kLeLen;
                     // Streamlined profile: thickest on the stagnation line, fading to the shell aft.
                     const float a = 1.0f - std::clamp(t_m / (0.14f * sc), 0.0f, 1.0f);
-                    v[k].p = add(v[k].p, mul(nk, 0.028f * sc * round * a * a));
+                    v[k].p = add(v[k].p, mul(nk, (eng_idx >= 0 ? 0.015f : 0.028f) * sc * round * a * a));
                 }
                 if ((std::max)({u[0], u[1], u[2]}) < kRingMin) return;
 
@@ -2047,9 +2075,10 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                 for (int k = 0; k < 3; ++k) {
                     const Vertex& a = v[k];
                     const Vertex& c = v[(k + 1) % 3];
-                    const bool ain = a.t <= kVMax, cin = c.t <= kVMax;
+                    const float vmax = eng_idx >= 0 ? 0.38f : kVMax;   // lips stop inside the solid part
+                    const bool ain = a.t <= vmax, cin = c.t <= vmax;
                     if (ain) poly[np++] = a;
-                    if (ain != cin) poly[np++] = lerp_vertex(a, c, (kVMax - a.t) / (c.t - a.t));
+                    if (ain != cin) poly[np++] = lerp_vertex(a, c, (vmax - a.t) / (c.t - a.t));
                 }
                 for (int k = 0; k < np; ++k) poly[k].t = std::clamp(poly[k].t, kVMin, kVMax);
                 for (int k = 1; k + 1 < np; ++k) {
@@ -2125,7 +2154,9 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         const float cockpit_z = nose + (std::max)(5.0f, 0.13f * stats.length_m);
         OutMesh cabin, cockpit;
         cabin.anims = cockpit.anims = anims;
-        build_glass_mesh(glass_tris, winding_sign(ext_tris), cfg, cockpit_z, cabin, cockpit);
+        size_t glass_rejected = 0;
+        build_glass_mesh(glass_tris, winding_sign(ext_tris), cfg, cockpit_z, cabin, cockpit, glass_rejected);
+        if (rep.is_open()) rep << "glass_panes_rejected=" << glass_rejected << " (too large or broken to be a window)\n";
         stats.glass_tris = cabin.tris() + cockpit.tris();
         emit(cabin, "_glass", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.glass_stage_paths);
         emit(cockpit, "_cockpit", "glass.png", "glass_NML.png", ZoneTex::Glass, stats.cockpit_stage_paths);

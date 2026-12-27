@@ -988,6 +988,62 @@ void test_v263_le_uv_and_fan_disk() {
               << " nose=" << stats.nose_tris << ")\n";
 }
 
+// v2.6.7: a "glass" reflection shell over the nose must not be frosted; a real window must be.
+static void test_v267_glass_shell_rejected() {
+    const std::string dir = make_acf_dir("ice_test_v267_glass");
+    {
+        std::ofstream f(dir + "/G.acf");
+        f << "I\n1100 Version\nACF\n";
+        f << "P _obja/0/_v10_att_file_stl body.obj\nP _obja/1/_v10_att_file_stl nose_glass.obj\n";
+    }
+    {
+        std::ofstream f(dir + "/objects/body.obj");
+        f << "I\n800\nOBJ\n\nVT -1 0 -5 0 0 -1 0 0\nVT 1 0 -5 0 0 -1 1 0\nVT 0 1 -5 0 0 -1 0 1\n"
+             "VT 0 0 15 0 1 0 0 0\nVT 1 0 15 0 1 0 0 0\nVT 0 0 14 0 1 0 0 0\n"
+             "IDX 0\nIDX 1\nIDX 2\nIDX 3\nIDX 4\nIDX 5\nTRIS 0 6\n";
+    }
+    auto write_glass = [&](bool with_shell) {
+        std::ofstream f(dir + "/objects/nose_glass.obj");
+        f << "I\n800\nOBJ\n\n";
+        int n = 0;
+        std::string idx;
+        auto quad = [&](const ice::Vec3 (&q)[4]) {
+            for (const ice::Vec3& p : q) f << "VT " << p.x << ' ' << p.y << ' ' << p.z << " 0 0 -1 0 0\n";
+            for (int k : {0, 1, 2, 0, 2, 3}) idx += "IDX " + std::to_string(n + k) + "\n";
+            n += 4;
+        };
+        const ice::Vec3 window[4] = {{-0.4f, 1, -3}, {0.4f, 1, -3}, {0.4f, 1.5f, -3}, {-0.4f, 1.5f, -3}};
+        quad(window);
+        if (with_shell) {               // 4 x 4 m curved sheet in front of the nose
+            auto at = [](int i, int j) {
+                const float x = -2.0f + 0.2f * i, y = -2.0f + 0.2f * j;
+                return ice::Vec3{x, y, -6.0f + 0.15f * (x * x + y * y)};
+            };
+            for (int i = 0; i < 20; ++i)
+                for (int j = 0; j < 20; ++j) {
+                    const ice::Vec3 q[4] = {at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)};
+                    quad(q);
+                }
+        }
+        f << idx << "TRIS 0 " << n / 4 * 6 << "\n";
+    };
+    auto glass_tris = [&]() {
+        auto scan = ice::scan_acf(dir + "/G.acf");
+        ice::BuildConfig cfg;
+        cfg.min_island_area_m2 = 0.0f;
+        const auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+        assert(st.ok);
+        return st.glass_tris;
+    };
+    write_glass(false);
+    const size_t window_only = glass_tris();
+    write_glass(true);
+    const size_t with_shell = glass_tris();
+    assert(window_only > 0);
+    assert(with_shell == window_only);
+    std::cout << "v2.6.7 glass shell test passed (window=" << window_only << " tris)\n";
+}
+
 int main() {
     test_moving_parts();
     test_auto_weather();
@@ -1115,6 +1171,7 @@ int main() {
     test_v261_attached_glass_export();
     test_v263_patcher_rename_failure();
     test_v263_le_uv_and_fan_disk();
+    test_v267_glass_shell_rejected();
     // v2.6.5: Verify every texture emitted by obj8_builder exists in attached_texture_files()
     // and in textures/ on disk so Attach to .acf can never drop a texture again.
     {
