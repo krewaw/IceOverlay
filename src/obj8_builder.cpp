@@ -2,6 +2,7 @@
 #include "ice_math.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -578,7 +579,7 @@ float fbm3(const Vec3& p) {
 }
 
 float nose_cap_length(const AircraftBounds& b) {
-    return std::clamp(b.length_m * 0.033f, 0.35f, 1.25f);
+    return std::clamp(b.length_m * 0.024f, 0.40f, 0.95f);
 }
 
 float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBounds& b, const BuildConfig& cfg) {
@@ -635,56 +636,175 @@ float rime_field_at(const Vec3& p, const Vec3& n, float kappa, const AircraftBou
 
 enum class ExtZone { Wings, Engines, Nose, Unheated };
 
-bool in_fan_disk(const Vec3& p, const std::vector<EngineNacelle>& engines) {
-    for (const EngineNacelle& e : engines) {
-        const float dx = p.x - e.x;
-        const float dy = p.y - e.y;
-        const float r = std::sqrt(dx * dx + dy * dy);
-        const float dz = p.z - e.z;
-        // Exclude interior fan disk / spinner deeper than 15 cm behind inlet lip
-        if (r < e.radius * 0.85f && dz > 0.15f && dz < e.radius * 3.0f)
-            return true;
+// Inlet lip as it really is in the mesh. The profile only has to be roughly right: its
+// coordinates can be metres off, which sent lip ice down the wing path (torn, doubled rings) and
+// made the fan-disk exclusion cut holes into the wing.
+struct InletLip {
+    float x = 0.0f, y = 0.0f, z = 0.0f;   // axis and mean lip plane
+    float radius = 1.0f;                  // mean lip radius
+    float nacelle_r = 1.0f;               // radius from the profile
+    float profile_z = 0.0f;
+    bool  detected = false;
+    std::vector<float> ang, lz, lr;       // lip points sorted by angle (empty -> circle)
+
+    // Lip plane and radius at the angle of p; r = distance of p from the engine axis.
+    void at(const Vec3& p, float& lip_z, float& lip_r, float& r) const {
+        const float dx = p.x - x, dy = p.y - y;
+        r = std::sqrt(dx * dx + dy * dy);
+        lip_z = z;
+        lip_r = radius;
+        if (ang.size() < 3) return;
+        constexpr float kTwoPi = 6.28318530718f;
+        const float th = std::atan2(dy, dx);
+        const size_t n = ang.size();
+        const size_t j = static_cast<size_t>(std::upper_bound(ang.begin(), ang.end(), th) - ang.begin()) % n;
+        const size_t i = (j + n - 1) % n;
+        float span = ang[j] - ang[i];
+        if (span <= 0.0f) span += kTwoPi;
+        float off = th - ang[i];
+        if (off < 0.0f) off += kTwoPi;
+        const float f = span > 1e-6f ? std::clamp(off / span, 0.0f, 1.0f) : 0.0f;
+        lip_z = lz[i] + (lz[j] - lz[i]) * f;
+        lip_r = lr[i] + (lr[j] - lr[i]) * f;
+    }
+    // Distance from the lip measured in the meridian plane (covers inner and outer lip).
+    float distance(const Vec3& p) const {
+        float lip_z, lip_r, r;
+        at(p, lip_z, lip_r, r);
+        return std::sqrt((p.z - lip_z) * (p.z - lip_z) + (r - lip_r) * (r - lip_r));
+    }
+    // Front part of the nacelle: never treated as a wing leading edge.
+    bool near_front(const Vec3& p) const {
+        float lip_z, lip_r, r;
+        at(p, lip_z, lip_r, r);
+        const float dz = p.z - lip_z;
+        return dz > -0.30f && dz < 1.0f && r > 0.6f * lip_r && r < 1.35f * lip_r + 0.10f;
+    }
+};
+
+InletLip locate_inlet_lip(const EngineNacelle& e, const std::vector<Vec3>& pts) {
+    InletLip lip;
+    lip.x = e.x; lip.y = e.y; lip.z = e.z; lip.profile_z = e.z;
+    lip.radius = lip.nacelle_r = (std::max)(e.radius, 0.1f);
+    constexpr int kSec = 12, kNeed = 9;
+    constexpr float kDepth = 0.35f;
+    constexpr float kPi = 3.14159265359f;
+    const float R = lip.radius;
+
+    float cx = e.x, cy = e.y;
+    for (int pass = 0; pass < 3; ++pass) {
+        struct Cand { float z, r, a; int sec; };
+        std::vector<Cand> c;
+        std::vector<Vec3> cpos;
+        for (const Vec3& p : pts) {
+            if (p.z < e.z - 8.0f || p.z > e.z + 3.0f) continue;
+            const float dx = p.x - cx, dy = p.y - cy;
+            const float r = std::sqrt(dx * dx + dy * dy);
+            if (r < 0.5f * R || r > 1.6f * R) continue;
+            const float a = std::atan2(dy, dx);
+            const int sec = std::clamp(static_cast<int>((a + kPi) / (2.0f * kPi) * kSec), 0, kSec - 1);
+            c.push_back({p.z, r, a, sec});
+            cpos.push_back(p);
+        }
+        if (c.size() < static_cast<size_t>(kNeed)) return lip;
+        std::vector<size_t> order(c.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t i, size_t j) { return c[i].z < c[j].z; });
+
+        // Most forward slab of 35 cm that surrounds the axis.
+        int count[kSec] = {0};
+        int covered = 0;
+        size_t lo = 0;
+        float z0 = 0.0f;
+        bool found = false;
+        for (size_t hi = 0; hi < order.size() && !found; ++hi) {
+            if (count[c[order[hi]].sec]++ == 0) ++covered;
+            while (c[order[hi]].z - c[order[lo]].z > kDepth)
+                if (--count[c[order[lo++]].sec] == 0) --covered;
+            if (covered >= kNeed) { z0 = c[order[lo]].z; found = true; }
+        }
+        if (!found) return lip;
+
+        float zmin[kSec];
+        std::fill(zmin, zmin + kSec, 1e30f);
+        for (const Cand& k : c)
+            if (k.z >= z0 && k.z <= z0 + kDepth) zmin[k.sec] = (std::min)(zmin[k.sec], k.z);
+
+        // Re-centre on the front of the nacelle (the profile axis may be off as well).
+        float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+        for (size_t i = 0; i < c.size(); ++i) {
+            if (c[i].z < z0 || c[i].z > z0 + kDepth) continue;
+            x0 = (std::min)(x0, cpos[i].x); x1 = (std::max)(x1, cpos[i].x);
+            y0 = (std::min)(y0, cpos[i].y); y1 = (std::max)(y1, cpos[i].y);
+        }
+        if (pass < 2) { cx = 0.5f * (x0 + x1); cy = 0.5f * (y0 + y1); continue; }
+
+        std::vector<std::array<float, 3>> ring;   // angle, z, r
+        for (const Cand& k : c)
+            if (k.z >= z0 && zmin[k.sec] < 1e29f && k.z <= zmin[k.sec] + 0.02f) ring.push_back({k.a, k.z, k.r});
+        if (ring.size() < static_cast<size_t>(kNeed)) return lip;
+        std::sort(ring.begin(), ring.end());
+        float sz = 0.0f, sr = 0.0f;
+        for (const auto& q : ring) {
+            sz += q[1]; sr += q[2];
+            if (!lip.ang.empty() && q[0] - lip.ang.back() < 0.02f) continue;
+            lip.ang.push_back(q[0]); lip.lz.push_back(q[1]); lip.lr.push_back(q[2]);
+        }
+        lip.x = cx; lip.y = cy;
+        lip.z = sz / static_cast<float>(ring.size());
+        lip.radius = sr / static_cast<float>(ring.size());
+        lip.detected = true;
+    }
+    return lip;
+}
+
+bool in_fan_disk(const Vec3& p, const std::vector<InletLip>& engines) {
+    for (const InletLip& e : engines) {
+        float lip_z, lip_r, r;
+        e.at(p, lip_z, lip_r, r);
+        const float dz = p.z - lip_z;
+        // Fan, spinner and duct deeper than the iced part of the lip
+        const float inner = (e.detected ? 0.96f : 0.85f) * lip_r;
+        if (r < inner && dz > 0.18f && dz < e.nacelle_r * 1.8f) return true;
     }
     return false;
 }
 
 // Inward-facing inlet duct wall: parked frost does not settle inside the intake.
-bool in_inlet_duct(const Vec3& p, const Vec3& n, const std::vector<EngineNacelle>& engines) {
-    for (const EngineNacelle& e : engines) {
-        const float dx = p.x - e.x, dy = p.y - e.y;
-        const float r = std::sqrt(dx * dx + dy * dy);
-        const float dz = p.z - e.z;
-        if (r < 1e-3f || r > e.radius * 1.05f || dz < -0.05f || dz > e.radius * 3.0f) continue;
-        if ((n.x * dx + n.y * dy) / r < -0.30f) return true;
+bool in_inlet_duct(const Vec3& p, const Vec3& n, const std::vector<InletLip>& engines) {
+    for (const InletLip& e : engines) {
+        float lip_z, lip_r, r;
+        e.at(p, lip_z, lip_r, r);
+        const float dz = p.z - lip_z;
+        if (r < 1e-3f || r > lip_r * 1.05f || dz < -0.05f || dz > e.nacelle_r * 1.8f) continue;
+        if ((n.x * (p.x - e.x) + n.y * (p.y - e.y)) / r < -0.30f) return true;
     }
     return false;
 }
 
-int find_inlet_engine(const Vec3& p, const std::vector<EngineNacelle>& engines) {
+// Triangle that reaches into the ~20 cm of nacelle around the lip, or -1.
+int find_inlet_engine(const Vec3 (&tri)[3], const std::vector<InletLip>& engines) {
+    const Vec3 cen = mul(add(add(tri[0], tri[1]), tri[2]), 1.0f / 3.0f);
     for (size_t i = 0; i < engines.size(); ++i) {
-        const EngineNacelle& e = engines[i];
-        const float dx = p.x - e.x;
-        const float dy = p.y - e.y;
-        const float r = std::sqrt(dx * dx + dy * dy);
-        if (std::fabs(p.z - e.z) < 0.65f && r > e.radius * 0.65f && r < e.radius * 1.45f)
-            return static_cast<int>(i);
+        const InletLip& e = engines[i];
+        for (const Vec3* p : {&tri[0], &tri[1], &tri[2], &cen})
+            if (e.near_front(*p) && e.distance(*p) < 0.20f) return static_cast<int>(i);
     }
     return -1;
 }
 
-bool on_inlet_lip(const Vec3& p, const std::vector<EngineNacelle>& engines) {
-    return find_inlet_engine(p, engines) >= 0;
+bool near_inlet_front(const Vec3& p, const std::vector<InletLip>& engines) {
+    for (const InletLip& e : engines)
+        if (e.near_front(p)) return true;
+    return false;
 }
 
-ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b,
-                           const std::vector<EngineNacelle>& engines) {
+ExtZone classify_rime_zone(const Vec3& p, const Vec3& n, const AircraftBounds& b) {
     const float ax = std::fabs(p.x);
     const float z_rel = (p.z - b.zmin) / (std::max)(b.length_m, 1.0f);
     if (z_rel < 0.18f && ax < 0.09f * b.span_m) return ExtZone::Nose;
     if (z_rel > 0.58f && ax < 0.07f * b.span_m && p.y > b.y_mid + 0.05f * b.span_m && std::fabs(n.x) > 0.25f)
         return ExtZone::Unheated;
-    if (!engines.empty() && on_inlet_lip(p, engines))
-        return ExtZone::Engines;
     if (ax >= 0.09f * b.span_m) return ExtZone::Wings;
     return ExtZone::Unheated;
 }
@@ -878,8 +998,9 @@ void process_pca_group(const std::vector<int>& comp,
         if (w < 0) continue;
         const Vec3& p = wpos[static_cast<size_t>(w)];
         const float step_dist = has_prev ? std::sqrt(dot(sub(p, prev_pt), sub(p, prev_pt))) : 0.0f;
-        if (!has_prev || (prev_slice >= 0 && (si - prev_slice) > 2 && step_dist > 0.55f)) {
-            // True gap (> 2 slices AND > 55 cm) starts a new polyline segment
+        if (!has_prev || (prev_slice >= 0 && (si - prev_slice) > 2 && step_dist > 3.0f)) {
+            // Only a real hole (> 3 m) starts a new polyline segment. Wing sections are often more
+            // than half a metre apart, and resetting there left s = 0 along the whole span.
             s_acc = 0.0f;
         } else {
             s_acc += step_dist;
@@ -898,7 +1019,7 @@ void process_pca_group(const std::vector<int>& comp,
 LeUvData compute_le_uv_field(const std::vector<Tri>& tris,
                              const MeshField& mf,
                              const std::vector<Vec3>& wpos,
-                             const std::vector<EngineNacelle>& engines,
+                             const std::vector<InletLip>& engines,
                              float tile_scale_m,
                              float max_t_m = 0.60f) {
     LeUvData out;
@@ -916,7 +1037,8 @@ LeUvData compute_le_uv_field(const std::vector<Tri>& tris,
         for (int k = 0; k < 3; ++k) {
             const int wi = mf.tri_wid[ti * 3 + static_cast<size_t>(k)];
             const size_t wu = static_cast<size_t>(wi);
-            if (in_fan_disk(wpos[wu], engines)) continue;
+            // The inlet lip has its own ring mapping and must not steal the wing's crest seeds.
+            if (in_fan_disk(wpos[wu], engines) || near_inlet_front(wpos[wu], engines)) continue;
             const float wz = -mf.avg_n[wu].z;
             if (wz > 0.25f || mf.kappa[wu] >= 0.90f) mask[wu] = 1;
         }
@@ -968,29 +1090,32 @@ LeUvData compute_le_uv_field(const std::vector<Tri>& tris,
 }
 
 // Compute ring-cowl (engine inlet) UV coordinates with seam unwrapping (> pi).
-void fill_ring_cowl_uv(const EngineNacelle& e, const Vec3& p, float tile_scale_m,
+void fill_ring_cowl_uv(const InletLip& e, const Vec3& p, float tile_scale_m,
                        float& out_s, float& out_t_m, float& out_scale) {
     constexpr float kTwoPi = 6.28318530718f;
-    const float circum = kTwoPi * (std::max)(e.radius, 0.1f);
+    const float circum = kTwoPi * (std::max)(e.radius, 0.1f);   // one tile count for the whole ring
     const int n_tiles = (std::max)(1, static_cast<int>(std::lround(circum / (std::max)(tile_scale_m, 0.2f))));
     const float theta = std::atan2(p.y - e.y, p.x - e.x); // -pi..pi
     out_s = (theta / kTwoPi) * static_cast<float>(n_tiles);
-    const float r = std::sqrt((p.x - e.x) * (p.x - e.x) + (p.y - e.y) * (p.y - e.y));
-    out_t_m = std::sqrt((p.z - e.z) * (p.z - e.z) + (r - e.radius) * (r - e.radius));
-    out_scale = std::clamp(e.radius / 1.311f, 0.4f, 1.4f);
+    out_t_m = e.distance(p);
+    out_scale = std::clamp(e.nacelle_r / 1.311f, 0.4f, 1.4f);
 }
 
-// Where does parked frost settle? Full on top, a clearly readable layer on the flanks, none
-// underneath. Position noise is kept low so the flanks do not break up into camouflage.
+// Where does parked frost settle? Densest on surfaces that radiate to the open sky (wing and
+// tailplane tops, fuselage crown, nacelle tops). Blown snow also cakes on forward-facing skin, and
+// flanks and the fin carry thin ragged patches. Undersides stay clean. A low value means a thin,
+// see-through layer (see frost_cutoff), so the edges of every patch stay speckled.
 float ground_field(const Vec3& p, const Vec3& n, const BuildConfig& cfg) {
     const float shift = cfg.ground_up_min - 0.28f;
-    const float wall = 0.5f * smoothstep(-0.20f + shift, 0.30f + shift, n.y);
-    const float top  = 0.5f * smoothstep(0.05f + shift, 0.90f, n.y);
-    const float base = wall + top;
-    const float edge_band = base * (1.0f - base) * 4.0f;
-    const float macro = noise3(mul(p, 1.0f / 1.70f));
-    const float micro = noise3(mul(p, 1.0f / 0.35f));
-    return std::clamp(base + (macro * 0.08f + micro * 0.05f) * edge_band, 0.0f, 1.0f);
+    const float upper = smoothstep(-0.32f + shift, -0.02f + shift, n.y);   // nothing underneath
+    if (upper <= 0.0f) return 0.0f;
+    const float sky = smoothstep(0.30f + shift, 0.90f + shift, n.y);
+    const float broad = fbm3(mul(p, 1.0f / 0.75f));
+    const float fine = fbm3(mul(p, 1.0f / 0.45f));
+    const float top = sky * std::clamp(0.68f + 0.60f * broad + 0.45f * fine, 0.0f, 1.0f);
+    const float front = smoothstep(0.20f, 0.75f, -n.z) * std::clamp(0.55f + 0.9f * broad + 0.45f * fine, 0.0f, 1.0f);
+    const float spots = std::clamp(0.12f + 0.80f * broad + 0.90f * fine, 0.0f, 0.62f);
+    return std::clamp(upper * (std::max)({top, front, spots}), 0.0f, 1.0f);
 }
 
 // Filters candidate triangles by vertex field + prunes tiny disconnected islands.
@@ -1520,13 +1645,14 @@ float ring_thr(int k, int N) {
 }
 
 // Frost: the cut-off depends on WHERE a ring is (its field value) and on its age. frost.png has a
-// uniform alpha distribution, so coverage = 1 - cutoff. Quantised so neighbouring rings can merge.
-// Quantized to 4 bands so ground frost emits at most 4 TRIS draw calls per animation group (CPU win).
+// uniform alpha distribution, so coverage = 1 - cutoff: thick places turn almost solid, thin ones
+// stay speckled with the paint showing through. Four values keep the TRIS draw calls low (CPU win).
 float frost_cutoff(int r, int k, int N) {
-    (void)N;
-    if (r >= k) return 0.55f;          // growth front: large ragged patches
-    if (r == k - 1) return 0.30f;
-    return 0.06f;                      // settled cover: practically solid
+    if (r >= k) return 0.60f;                        // growth front: ragged spots
+    const float depth = static_cast<float>(r) / static_cast<float>((std::max)(N, 1));
+    if (depth > 0.68f) return 0.50f;                 // thin fringe, stays see-through
+    if (depth > 0.42f || r == k - 1) return 0.27f;
+    return 0.11f;                                    // thick settled cover
 }
 
 Vertex lerp_vertex(const Vertex& a, const Vertex& b, float t) {
@@ -1841,7 +1967,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
     const std::string report_path = cache_dir + "/" + scan.aircraft_id + ".report.txt";
     std::ofstream rep(report_path);
     if (rep.is_open()) {
-        rep << "IceOverlay v2.6.7 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
+        rep << "IceOverlay v2.6.9 Aircraft Report (" << stages << " cutoff stages, shared textures)\n";
         rep << "aircraft_id=" << scan.aircraft_id << "\n";
         rep << "cg_m=(" << scan.cg_x_m << ", " << scan.cg_y_m << ", " << scan.cg_z_m << ")\n";
         rep << "profiles=";
@@ -1911,7 +2037,9 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
         if (m.empty()) return;
         const bool ok = (zone == ZoneTex::Glass)
             ? write_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone, stages, paths)
-            : write_ring_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone, stages, paths);
+            : write_ring_stages(cache_dir, id + suffix, tex + png, tex + nml, m, zone,
+                                // frost covers most of the skin: fewer rings keep the OBJ small
+                                zone == ZoneTex::Frost ? (std::min)(stages, 8) : stages, paths);
         if (ok) stats.ok = true;
     };
 
@@ -1961,14 +2089,24 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             field[i] = rime_field_at(wpos[i], mf.avg_n[i], mf.kappa[i], bounds, cfg);
         std::vector<char> keep = select_coherent_tris(ext_tris, mf, field, cfg.min_island_area_m2,
                                                       stats.pruned_ext_tris);
-        const LeUvData le_uv = compute_le_uv_field(ext_tris, mf, wpos, cfg.engines, cfg.tile_scale_m, 6.0f);
+        std::vector<InletLip> lips;
+        for (size_t i = 0; i < cfg.engines.size(); ++i) {
+            lips.push_back(locate_inlet_lip(cfg.engines[i], wpos));
+            const InletLip& l = lips.back();
+            if (rep.is_open())
+                rep << "engine_lip[" << i << "]: " << (l.detected ? "located in mesh" : "NOT FOUND, using profile values")
+                    << " centre=(" << l.x << ", " << l.y << ") z=" << l.z << " radius=" << l.radius
+                    << " (profile z=" << l.profile_z << ")\n";
+        }
+        const LeUvData le_uv = compute_le_uv_field(ext_tris, mf, wpos, lips, cfg.tile_scale_m, 6.0f);
 
         OutMesh rime_wings, rime_engines, rime_nose, rime_unheated;
         rime_wings.anims = rime_engines.anims = rime_nose.anims = rime_unheated.anims = anims;
         const float inv_tile = 1.0f / (std::max)(cfg.tile_scale_m, 0.2f);
         size_t horn_tris = 0;
         size_t fan_excluded = 0;
-        constexpr float kLeLen = 0.30f;              // metres covered by rime_le.png (V = 0..1)
+        constexpr float kLeLen = 0.38f;              // metres covered by rime_le.png (V = 0..1)
+        constexpr float kLipLen = 0.24f;             // narrower on the engine inlet lip
         constexpr float kVMin = 0.004f, kVMax = 0.996f; // keep bilinear filtering off the wrap seam
         const float cap_len = nose_cap_length(bounds);
         float tip_y = 0.0f;
@@ -1981,12 +2119,15 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             if (!keep[ti]) continue;
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
             const Vec3 cen = mul(add(add(s.p[0], s.p[1]), s.p[2]), 1.0f / 3.0f);
-            if (!cfg.engines.empty() && in_fan_disk(cen, cfg.engines)) {
+            if (in_fan_disk(cen, lips)) {
                 ++fan_excluded;
                 continue;
             }
             const Vec3 cn  = normalize(add(add(s.n[0], s.n[1]), s.n[2]));
-            const ExtZone z = classify_rime_zone(cen, cn, bounds, cfg.engines);
+            const int eng_idx = find_inlet_engine(s.p, lips);
+            // The rest of the nacelle front gets no leading-edge ice.
+            if (eng_idx < 0 && near_inlet_front(cen, lips)) continue;
+            const ExtZone z = eng_idx >= 0 ? ExtZone::Engines : classify_rime_zone(cen, cn, bounds);
             OutMesh* dst = (z == ExtZone::Wings) ? &rime_wings :
                            (z == ExtZone::Engines) ? &rime_engines :
                            (z == ExtZone::Nose) ? &rime_nose : &rime_unheated;
@@ -1996,7 +2137,6 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                 mf.tri_wid[ti * 3 + 1],
                 mf.tri_wid[ti * 3 + 2]
             };
-            const int eng_idx = (z == ExtZone::Engines) ? find_inlet_engine(cen, cfg.engines) : -1;
             const bool is_nose = (z == ExtZone::Nose);
             const bool tri_has_le = le_uv.valid[static_cast<size_t>(wid[0])] &&
                                     le_uv.valid[static_cast<size_t>(wid[1])] &&
@@ -2005,7 +2145,34 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             // rime_le.png (its V axis is not tileable and produced torn strips).
             if (!is_nose && eng_idx < 0 && !tri_has_le) continue;
 
-            subdivide(band_subdivisions(s, cfg.edge_target_m), [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
+            // The nose cap and the lip are distance fields, so flat triangles need splitting by size
+            // there, otherwise a big one can miss the ice completely.
+            int nsub = band_subdivisions(s, cfg.edge_target_m);
+            bool by_size = eng_idx >= 0;
+            if (is_nose) {
+                const Vec3 tip{0.0f, tip_y, bounds.zmin};
+                const Vec3 lo{(std::min)({s.p[0].x, s.p[1].x, s.p[2].x}), (std::min)({s.p[0].y, s.p[1].y, s.p[2].y}),
+                              (std::min)({s.p[0].z, s.p[1].z, s.p[2].z})};
+                const Vec3 hi{(std::max)({s.p[0].x, s.p[1].x, s.p[2].x}), (std::max)({s.p[0].y, s.p[1].y, s.p[2].y}),
+                              (std::max)({s.p[0].z, s.p[1].z, s.p[2].z})};
+                const Vec3 near_p{std::clamp(tip.x, lo.x, hi.x), std::clamp(tip.y, lo.y, hi.y),
+                                  std::clamp(tip.z, lo.z, hi.z)};
+                const Vec3 d = sub(near_p, tip);
+                by_size = dot(d, d) < cap_len * cap_len;
+            }
+            float longest_src = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 e = sub(s.p[(k + 1) % 3], s.p[k]);
+                longest_src = (std::max)(longest_src, std::sqrt(dot(e, e)));
+            }
+            if (by_size) {
+                nsub = (std::max)(nsub, std::clamp(static_cast<int>(std::ceil(longest_src / 0.08f)), 1, 10));
+            } else if (!is_nose && (std::min)({le_uv.t[static_cast<size_t>(wid[0])], le_uv.t[static_cast<size_t>(wid[1])],
+                                              le_uv.t[static_cast<size_t>(wid[2])]}) < 0.25f) {
+                nsub = (std::max)(nsub, std::clamp(static_cast<int>(std::ceil(longest_src / 0.16f)), 1, 7));
+            }
+
+            subdivide(nsub, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
                 Vertex v[3];
@@ -2019,15 +2186,20 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                     v[k].p = add(pk, mul(nk, cfg.base_offset_m + (is_nose ? 0.004f : 0.0f)));
                     v[k].u = std::clamp(u[k], 0.0f, 1.0f);
                     if (is_nose) {
+                        // Three tiles per turn keep the grain fine; the outline comes from 3D noise below.
                         const float dy = pk.y - tip_y, dz = pk.z - bounds.zmin;
-                        v[k].s = std::atan2(dy, pk.x) / 6.28318530718f * 4.0f;
-                        v[k].t = std::sqrt(pk.x * pk.x + dy * dy + dz * dz) / cap_len;
+                        v[k].s = std::atan2(dy, pk.x) / 6.28318530718f * 3.0f;
+                        v[k].t = std::sqrt(pk.x * pk.x + dy * dy + dz * dz) / cap_len *
+                                 (1.0f + 0.40f * fbm3(mul(pk, 2.2f)) + 0.30f * fbm3(mul(pk, 7.0f)));
                         continue;
                     }
                     float t_m = 0.0f, sc = 1.0f, round = 1.0f;
                     if (eng_idx >= 0) {
-                        fill_ring_cowl_uv(cfg.engines[static_cast<size_t>(eng_idx)], pk, cfg.tile_scale_m,
+                        fill_ring_cowl_uv(lips[static_cast<size_t>(eng_idx)], pk, cfg.tile_scale_m,
                                           v[k].s, t_m, sc);
+                        // Grows evenly outwards from the lip, whatever the normals do.
+                        u[k] = 1.0f - t_m / 0.20f;
+                        v[k].u = std::clamp(u[k], 0.0f, 1.0f);
                     } else {
                         auto mix = [&](const std::vector<float>& a) {
                             return w[k].x * a[static_cast<size_t>(wid[0])] +
@@ -2038,24 +2210,33 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                         t_m = mix(le_uv.t);
                         sc = std::clamp(mix(le_uv.scale), 0.4f, 1.4f);
                         round = smoothstep(1.2f, 2.5f, kv[k]);
+                        // The wz field alone stops a few cm behind the crest and cuts a smooth edge.
+                        // Let the distance from the crest carry the ice on to the feathered edge.
+                        const float aft = (1.0f - t_m / 0.37f) * smoothstep(0.0f, 0.22f, -nk.z);
+                        u[k] = (std::max)(u[k], aft);
+                        v[k].u = std::clamp(u[k], 0.0f, 1.0f);
                     }
-                    v[k].t = t_m / kLeLen;
-                    // Streamlined profile: thickest on the stagnation line, fading to the shell aft.
+                    // Position noise makes the aft edge irregular without repeating every tile.
+                    v[k].t = t_m / (eng_idx >= 0 ? kLipLen : kLeLen) * (1.0f + 0.22f * fbm3(mul(pk, 3.3f)) + 0.16f * fbm3(mul(pk, 11.0f)));
+                    // Streamlined profile: thickest on the stagnation line, fading to the shell aft,
+                    // with uneven growths along it.
                     const float a = 1.0f - std::clamp(t_m / (0.14f * sc), 0.0f, 1.0f);
-                    v[k].p = add(v[k].p, mul(nk, (eng_idx >= 0 ? 0.015f : 0.028f) * sc * round * a * a));
+                    const float lumps = 1.0f + 0.55f * noise3(mul(pk, 9.0f));
+                    v[k].p = add(v[k].p, mul(nk, (eng_idx >= 0 ? 0.007f : 0.012f) * sc * round * lumps * a * a));
                 }
                 if ((std::max)({u[0], u[1], u[2]}) < kRingMin) return;
 
                 // Seam handling for the periodic s coordinate.
-                if (is_nose || eng_idx >= 0) {
-                    float period = 4.0f;
-                    if (eng_idx >= 0) {
-                        const float circum = 6.28318530718f * (std::max)(cfg.engines[static_cast<size_t>(eng_idx)].radius, 0.1f);
-                        period = static_cast<float>((std::max)(1, static_cast<int>(std::lround(circum / (std::max)(cfg.tile_scale_m, 0.2f)))));
-                    }
+                if (eng_idx >= 0) {
+                    const float circum = 6.28318530718f * (std::max)(lips[static_cast<size_t>(eng_idx)].radius, 0.1f);
+                    const float period = static_cast<float>((std::max)(1, static_cast<int>(std::lround(circum / (std::max)(cfg.tile_scale_m, 0.2f)))));
                     const float smax = (std::max)({v[0].s, v[1].s, v[2].s});
                     for (int k = 0; k < 3; ++k)
                         if (smax - v[k].s > 0.5f * period) v[k].s += period;
+                } else if (is_nose) {
+                    const float smax = (std::max)({v[0].s, v[1].s, v[2].s});
+                    for (int k = 0; k < 3; ++k)
+                        if (smax - v[k].s > 1.5f) v[k].s += 3.0f;
                 } else {
                     // Vertices fed by different crest segments carry unrelated s: avoid squashed stripes.
                     float longest = 0.0f;
@@ -2075,7 +2256,7 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
                 for (int k = 0; k < 3; ++k) {
                     const Vertex& a = v[k];
                     const Vertex& c = v[(k + 1) % 3];
-                    const float vmax = eng_idx >= 0 ? 0.38f : kVMax;   // lips stop inside the solid part
+                    const float vmax = kVMax;
                     const bool ain = a.t <= vmax, cin = c.t <= vmax;
                     if (ain) poly[np++] = a;
                     if (ain != cin) poly[np++] = lerp_vertex(a, c, (vmax - a.t) / (c.t - a.t));
@@ -2117,15 +2298,22 @@ BuildStats build_ice_cache(const AcfScanResult& scan,
             const SrcTri s = make_src(ext_tris[ti], mf, ti);
             const Vec3 gc = mul(add(add(s.p[0], s.p[1]), s.p[2]), 1.0f / 3.0f);
             const Vec3 gn = normalize(add(add(s.n[0], s.n[1]), s.n[2]));
-            if (in_fan_disk(gc, cfg.engines) || in_inlet_duct(gc, gn, cfg.engines)) continue;
+            if (in_fan_disk(gc, lips) || in_inlet_duct(gc, gn, lips)) continue;
             ground_mesh.cur_anim = ext_tris[ti].anim;
             const Vec3 fn = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
             const int dom = dominant_axis(fn);
             const float u0a = ground_field(s.p[0], s.n[0], cfg);
             const float u0b = ground_field(s.p[1], s.n[1], cfg);
             const float u0c = ground_field(s.p[2], s.n[2], cfg);
-            const bool flat_g = (std::min)({u0a, u0b, u0c}) >= 0.999f;
-            const int nsub_g = flat_g ? 1 : (std::min)(band_subdivisions(s, cfg.edge_target_m * 2.5f), 2);
+            if ((std::max)({u0a, u0b, u0c}) <= 0.0f) continue;   // undersides
+            // Split by size (not curvature): big flat wing panels would otherwise turn the frost
+            // patches into triangles.
+            float longest_g = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 e = sub(s.p[(k + 1) % 3], s.p[k]);
+                longest_g = (std::max)(longest_g, std::sqrt(dot(e, e)));
+            }
+            const int nsub_g = std::clamp(static_cast<int>(std::ceil(longest_g / (cfg.edge_target_m * 3.0f))), 1, 5);
             subdivide(nsub_g, [&](const Vec3& wa, const Vec3& wb, const Vec3& wc) {
                 const Vec3 w[3] = {wa, wb, wc};
                 float u[3];
@@ -2271,7 +2459,10 @@ LeUvMetrics eval_ring_cowl_uv_for_tests(float radius_m, float depth_m, float til
         const float th = -3.14159265f + (kTwoPi * static_cast<float>(i)) / static_cast<float>(n_seg);
         const Vec3 p{radius_m * std::cos(th), radius_m * std::sin(th), depth_m};
         float s = 0.0f, tm = 0.0f, sc = 1.0f;
-        fill_ring_cowl_uv(e, p, tile_scale_m, s, tm, sc);
+        InletLip lip;
+        lip.x = e.x; lip.y = e.y; lip.z = e.z;
+        lip.radius = lip.nacelle_r = e.radius;
+        fill_ring_cowl_uv(lip, p, tile_scale_m, s, tm, sc);
         if (i > 0) {
             float ds = std::fabs(s - prev_s);
             if (ds > 0.5f * n_tiles) ds = std::fabs(ds - n_tiles); // unwrap integer tile seam

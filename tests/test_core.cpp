@@ -668,20 +668,20 @@ static void test_v26_nose_and_flanks() {
         for (const std::string& p : *paths)
             for (const Vt& v : read_vt(p)) {
                 const float aft = v.p.z + L / 2;
-                assert(aft < 1.35f);
+                assert(aft < 1.90f);
                 max_nose_aft = (std::max)(max_nose_aft, aft);
             }
     assert(max_nose_aft > 0.3f);
     assert(st.nose_stage_paths.size() == 1 || st.unheated_stage_paths.size() == 1);
 
-    // Parked frost reaches the flanks and leaves the belly clean.
+    // v2.6.10: frost covers the crown and reaches the flanks in patches; the belly stays clean.
     assert(st.ground_stage_paths.size() == 1);
-    bool flank = false;
+    bool crown = false;
     for (const Vt& v : read_vt(st.ground_stage_paths[0])) {
-        assert(v.n.y > -0.6f);
-        if (std::fabs(v.n.y) < 0.1f && v.p.z > 0.0f) flank = true;
+        assert(v.n.y > -0.45f);
+        if (v.n.y > 0.95f && v.p.z > 0.0f) crown = true;
     }
-    assert(flank);
+    assert(crown);
     std::ifstream f(st.ground_stage_paths[0]);
     std::string tok;
     float lowest = 1.0f;
@@ -1044,6 +1044,55 @@ static void test_v267_glass_shell_rejected() {
     std::cout << "v2.6.7 glass shell test passed (window=" << window_only << " tris)\n";
 }
 
+// v2.6.9: the profile's engine position may be metres off; the lip must be found in the mesh.
+static void test_v269_lip_located_from_mesh() {
+    const std::string dir = make_acf_dir("ice_test_v269_lip");
+    const float real_x = 4.956f, real_y = -1.55f, real_z = -5.2f;
+    {
+        std::ofstream o(dir + "/objects/nac.obj");
+        o << "I\n800\nOBJ\n";
+        const float zr[4][2] = {{0.0f, 0.93f}, {0.05f, 1.02f}, {0.2f, 1.09f}, {1.0f, 1.16f}};
+        constexpr int seg = 36;
+        for (const auto& s : zr)
+            for (int j = 0; j < seg; ++j) {
+                const float a = 6.2831853f * j / seg, c = std::cos(a), sn = std::sin(a);
+                const float nz = s[0] < 0.01f ? -1.0f : (s[0] < 0.1f ? -0.7f : -0.2f);
+                const float nr = std::sqrt(1.0f - nz * nz);
+                o << "VT " << real_x + s[1] * c << ' ' << real_y + s[1] * sn << ' ' << real_z + s[0] << ' '
+                  << nr * c << ' ' << nr * sn << ' ' << nz << " 0 0\n";
+            }
+        int count = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < seg; ++j) {
+                const int a = i * seg + j, b = i * seg + (j + 1) % seg;
+                for (int v : {a, b, a + seg, b, b + seg, a + seg}) { o << "IDX " << v << "\n"; ++count; }
+            }
+        o << "TRIS 0 " << count << "\n";
+    }
+    ice::AcfScanResult scan;
+    scan.aircraft_id = "lip";
+    ice::AttachedObj ao;
+    ao.abs_path = dir + "/objects/nac.obj";
+    scan.exterior_objs.push_back(ao);
+    ice::BuildConfig cfg;
+    cfg.enable_glass_ice = false;
+    cfg.min_island_area_m2 = 0.0f;
+    cfg.engines.push_back({4.956f, -1.140f, -1.448f, 1.311f});   // profiles/b738.ini
+    auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
+    assert(st.ok);
+    assert(st.engines_tris > 100);
+    assert(st.wings_tris == 0);          // nothing of the lip goes down the wing path
+    for (const Vt& v : read_vt(st.engines_stage_paths.front())) {
+        assert(v.p.z < real_z + 0.45f);  // a narrow ring, not the cowl barrel
+        assert(v.t >= 0.0039f && v.t <= 0.9961f);
+    }
+    std::ifstream rep(dir + "/cache/lip.report.txt");
+    const std::string text((std::istreambuf_iterator<char>(rep)), std::istreambuf_iterator<char>());
+    assert(text.find("located in mesh") != std::string::npos);
+    fs::remove_all(dir);
+    std::cout << "v2.6.9 inlet lip located from mesh test passed (engines=" << st.engines_tris << ")\n";
+}
+
 int main() {
     test_moving_parts();
     test_auto_weather();
@@ -1166,6 +1215,7 @@ int main() {
     assert(std::fabs(ctrl.current().glass_level - 1.0f) < 1e-4f);
 
     test_v25_rings_and_engines();
+    test_v269_lip_located_from_mesh();
     test_v26_nose_and_flanks();
     test_v26_acf_patcher_and_skip();
     test_v261_attached_glass_export();

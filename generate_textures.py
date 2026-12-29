@@ -191,14 +191,17 @@ def save_dds_keep_coverage(name, rgb, alpha):
 
 
 def make_frost():
-    # Settled snow: matte, nearly flat white. Alpha has only LARGE features (8-40 cm at 3.1 mm/px),
-    # so the alpha test cuts coherent patches instead of per-pixel "dandruff".
-    broad = spectral(23, 60.0, 60.0)
-    mid = spectral(22, 24.0, 24.0)
-    a = equalize(broad + 0.45 * mid)
-    height = unit(spectral(25, 18.0, 18.0) + 0.5 * mid)
+    # Parked hoar frost: matte, nearly flat white. Alpha mixes patches (3-10 cm at 3.1 mm/px) with
+    # a fine crystal grain, so a thin layer reads as frost and not as snow or paint.
+    broad = spectral(23, 32.0, 32.0)
+    mid = spectral(22, 13.0, 13.0)
+    fine = spectral(27, 5.0, 5.0)            # ~1.5 cm crystals: paint grains through thin frost
+    a = equalize(broad + 0.62 * mid + 0.32 * fine)
+    height = unit(spectral(25, 10.0, 10.0) + 0.5 * mid)
     tone = unit(broad)
-    colour = np.dstack([228 + 6 * tone, 232 + 5 * tone, 238 + 4 * tone])
+    crystals = unit(fine)                    # grey-white sparkle of crystals, dimmer than fresh snow
+    colour = np.dstack([202 + 8 * tone + 24 * crystals, 209 + 7 * tone + 22 * crystals,
+                        220 + 6 * tone + 19 * crystals])
     save_rgba("frost.png", colour, FLOOR + (1.0 - FLOOR) * a)
     save_dds_keep_coverage("frost.dds", colour, a)
     save_rgba("frost_edge.png", colour, a * 0.88)

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.6.10
+
+По фото из других симуляторов: больше покрытие, тоньше слой, мельче рисунок.
+
+- Стояночный иней: рваные пятна по верху, носу, лобовым поверхностям, бортам и килю; низ чистый. Тонкие места просвечивают краской.
+- Узор инея (`frost.dds`) примерно в 1.7 раза мельче.
+- Лёд на кромках: наплыв 28→12 мм (крыло) и 16→7 мм (губа), полоса шире (0.30→0.38 м, губа 0.20→0.24 м), мелкое зерно и капли за краем.
+- Носовой колпак больше, узор на нём в 3 раза чаще.
+- Иней строится из 8 колец вместо 16, чтобы кэш не разрастался.
+- Нужно заново нажать Rebuild ice cache.
+
+## v2.6.9
+- Parked frost only on sky-facing surfaces (wing and tailplane tops, fuselage crown, nacelle tops). Flanks, fin and undersides stay clean; frost starts as patches and keeps a fine grain.
+- Engine inlet lip is now located in the mesh, so the profile's `engine =` coordinates only need to be roughly right. Fixes torn lip ice, ice on the fan/spinner and holes in the wing above the engine when they are wrong.
+- Spanwise texture coordinate no longer resets on wings with sections more than 0.55 m apart (it stayed 0 along the span: straight edge, smeared texture).
+- Leading-edge ice now ends in a feathered, irregular edge with uneven thickness.
+- Nose: smaller irregular patch, no repeating "flower" pattern.
+- Report file lists where each inlet lip was found.
+- Checked on a synthetic test aircraft only; not yet tested in live X-Plane.
+
 ## v2.6.7
 - Window frost: skips "glass" surfaces that are too large or too broken to be a window (likely cause of speckle over the nose and very slow rebuilds); only nearby frame segments are tested per triangle.
 - Engine inlet lips: one solid ring with a clean aft edge and a lower (15 mm) profile.

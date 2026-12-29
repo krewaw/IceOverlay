@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate matte white leading-edge ice textures: rime_le.png & rime_le_NML.png.
 
-U repeats along the edge; V = 0 (bottom row) is the stagnation line, V = 1 is 0.30 m aft.
-The ice is solid with one gently ragged aft edge (no per-pixel holes).
+U repeats along the edge; V = 0 (bottom row) is the stagnation line, V = 1 is 0.38 m aft.
+The ice is solid at the front and breaks into small clumps along the aft edge.
 """
 from pathlib import Path
 import numpy as np
@@ -54,17 +54,32 @@ def main():
     t = np.linspace(1.0, 0.0, H, dtype=np.float32)[:, None]
     t_1d = t[:, 0]
 
-    lumps = periodic_fbm_x(W, H, [12, 24], [12, 24], [0.65, 0.35], rng)
-    edge_n = periodic_fbm_x(W, 1, [7, 14, 29], [1, 1, 1], [0.55, 0.30, 0.15], rng)
+    lumps = periodic_fbm_x(W, H, [24, 52], [20, 44], [0.60, 0.40], rng)
+    edge_n = periodic_fbm_x(W, 1, [11, 23, 47], [1, 1, 1], [0.55, 0.30, 0.15], rng)
 
-    # Solid ice up to a gently ragged aft edge: V = 0.42..0.72, i.e. 13..22 cm on the LE strip.
-    edge = 0.42 + 0.30 * edge_n[:1, :]
-    alpha = 1.0 - smoothstep(-0.035, 0.035, t - edge)
-    alpha = np.broadcast_to(alpha, (H, W)).astype(np.float32)
+    # Solid ice near the stagnation line, then a feathered aft edge that breaks up into 2-4 cm
+    # clumps (real rime ends in roughness, not in a painted line). d < -1: solid, d > 1: clear.
+    edge = 0.40 + 0.26 * edge_n[:1, :]
+    d = (t - edge) / 0.20
+    grain = periodic_fbm_x(W, H, [80, 170], [30, 64], [0.65, 0.35], rng)
+    alpha = np.clip(0.5 - 0.75 * d + 1.25 * (grain - 0.5) * np.clip(1.4 - np.abs(d), 0.0, 1.0),
+                    0.0, 1.0).astype(np.float32)
+    alpha[np.broadcast_to(d, (H, W)) < -0.9] = 1.0
+    alpha[np.broadcast_to(d, (H, W)) > 1.2] = 0.0
 
-    r = 0.90 + 0.04 * lumps
-    g = 0.92 + 0.035 * lumps
-    b = 0.95 + 0.025 * lumps
+    # Loose beads beyond the edge: ice does not stop on one line.
+    beads = periodic_fbm_x(W, H, [56, 110], [22, 42], [0.6, 0.4], rng)
+    spread = smoothstep(0.55, 1.0, t) - smoothstep(0.90, 0.99, t)
+    halo = np.clip((beads - 0.66) * 8.0, 0.0, 1.0) * (1.0 - spread * 0.6)
+    halo = halo * smoothstep(-0.2, 0.3, d) * (1.0 - smoothstep(1.2, 2.2, d))
+    alpha = np.maximum(alpha, halo).astype(np.float32)
+    alpha[t_1d > 0.985, :] = 0.0
+
+    # Grain and pits give the thin ice some tone; flat white read as paint.
+    tone = 0.11 * (lumps - 0.5) + 0.10 * (grain - 0.5)
+    r = 0.87 + tone
+    g = 0.895 + 0.92 * tone
+    b = 0.935 + 0.75 * tone
     height = 0.5 + 0.35 * lumps
 
     rgba = np.stack([np.round(r * 255.0), np.round(g * 255.0), np.round(b * 255.0),
@@ -76,7 +91,7 @@ def main():
     dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5
     dy = np.zeros_like(height)
     dy[1:-1] = (height[2:] - height[:-2]) * 0.5
-    bump_strength = 3.0
+    bump_strength = 5.0
     nx = -dx * bump_strength
     ny = dy * bump_strength
     nz = np.ones_like(height)
