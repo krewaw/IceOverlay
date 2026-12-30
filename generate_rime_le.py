@@ -5,8 +5,11 @@ U repeats along the edge; V = 0 (bottom row) is the stagnation line, V = 1 is 0.
 The ice is solid at the front and breaks into small clumps along the aft edge.
 """
 from pathlib import Path
+import struct
 import numpy as np
 from PIL import Image
+
+from generate_textures import _dxt5, equalize
 
 W = 1024
 H = 1024
@@ -45,6 +48,65 @@ def smoothstep(a, b, x):
     return t * t * (3.0 - 2.0 * t)
 
 
+def save_dds(path, rgba):
+    """DXT5 with a hand-made mip chain. Box-filtered alpha drifts to its mean, so with the alpha test
+    young ice would vanish at a distance and thicker ice turn into a solid stripe. Each mip row is
+    remapped to the value distribution of the full-size rows it covers: same coverage at any cut-off."""
+    img = np.flipud(rgba).astype(np.float32)
+    base_a = img[..., 3]
+    col, al = img[..., :3], base_a
+    levels = []
+    while True:
+        n = al.shape[0]
+        step = base_a.shape[0] // n
+        out_a = np.empty_like(al)
+        for i in range(n):
+            ref = base_a[i * step:(i + 1) * step].ravel()
+            q = np.quantile(ref, (np.arange(n) + 0.5) / n)
+            out_a[i, np.argsort(al[i], kind="stable")] = q
+        level = np.dstack([col, al if step == 1 else out_a])
+        levels.append(_dxt5(np.clip(level.round(), 0, 255).astype(np.uint8)))
+        if n == 1:
+            break
+        col = col.reshape(n // 2, 2, n // 2, 2, 3).mean((1, 3))
+        al = al.reshape(n // 2, 2, n // 2, 2).mean((1, 3))
+    size = rgba.shape[0]
+    head = struct.pack("<4s7I44x", b"DDS ", 124, 0x000A1007, size, size, len(levels[0]), 0, len(levels))
+    head += struct.pack("<2I4s5I", 32, 0x4, b"DXT5", 0, 0, 0, 0, 0)
+    head += struct.pack("<5I", 0x00401008, 0, 0, 0, 0)
+    assert len(head) == 128
+    Path(path).write_bytes(head + b"".join(levels))
+
+
+def periodic_noise(n, cells, rng):
+    """Value noise that tiles in both directions."""
+    grid = rng.random((cells, cells)).astype(np.float32)
+    g = np.arange(n, dtype=np.float32) * cells / n
+    i0 = g.astype(np.int32)
+    i1 = (i0 + 1) % cells
+    f = g - i0
+    f = f * f * (3.0 - 2.0 * f)
+    top = grid[i0][:, i0] * (1.0 - f) + grid[i0][:, i1] * f
+    bot = grid[i1][:, i0] * (1.0 - f) + grid[i1][:, i1] * f
+    return top * (1.0 - f[:, None]) + bot * f[:, None]
+
+
+def make_cap(out_dir):
+    """rime_cap: grain for the radome, mapped front-on. Tiles both ways, so there is no centre point
+    where the grains would be pulled into spokes (rime_le.png wrapped round the nose did that)."""
+    n = 512
+    rng = np.random.default_rng(SEED + 1)
+    clumps = sum(w * periodic_noise(n, c, rng) for c, w in ((28, 0.50), (60, 0.30), (130, 0.20)))
+    alpha = 0.30 + 0.70 * equalize(clumps)
+    lumps = periodic_noise(n, 24, rng)
+    tone = 0.11 * (lumps - 0.5) + 0.10 * (periodic_noise(n, 90, rng) - 0.5)
+    rgba = np.stack([0.87 + tone, 0.895 + 0.92 * tone, 0.935 + 0.75 * tone, alpha], axis=-1)
+    rgba = np.round(np.clip(rgba, 0.0, 1.0) * 255.0).astype(np.uint8)
+    Image.fromarray(rgba, mode="RGBA").save(out_dir / "rime_cap.png", optimize=True)
+    save_dds(out_dir / "rime_cap.dds", rgba)
+    print("rime_cap.png/.dds written")
+
+
 def main():
     rng = np.random.default_rng(SEED)
     out_dir = Path(__file__).resolve().parent / "textures"
@@ -67,11 +129,20 @@ def main():
     alpha[np.broadcast_to(d, (H, W)) < -0.9] = 1.0
     alpha[np.broadcast_to(d, (H, W)) > 1.2] = 0.0
 
+    # Grainy opacity, 2-5 cm clumps spread evenly over 0.30..1.0: with a high cut-off the young ice
+    # is scattered grains, at the final cut-off (0.25) it is solid. A flat alpha of 1.0 made every
+    # early stage one smooth blob growing from the middle.
+    clumps = periodic_fbm_x(W, H, [30, 66, 150], [12, 25, 56], [0.50, 0.30, 0.20], rng)
+    grainy = 0.30 + 0.70 * equalize(clumps)
+    # Ice starts on the stagnation line: the first few centimetres are denser than the rest.
+    grainy = np.minimum(grainy + 0.55 * (1.0 - smoothstep(0.05, 0.28, t)), 1.0)
+    alpha = np.minimum(alpha, grainy).astype(np.float32)
+
     # Loose beads beyond the edge: ice does not stop on one line.
     beads = periodic_fbm_x(W, H, [56, 110], [22, 42], [0.6, 0.4], rng)
     spread = smoothstep(0.55, 1.0, t) - smoothstep(0.90, 0.99, t)
     halo = np.clip((beads - 0.66) * 8.0, 0.0, 1.0) * (1.0 - spread * 0.6)
-    halo = halo * smoothstep(-0.2, 0.3, d) * (1.0 - smoothstep(1.2, 2.2, d))
+    halo = halo * smoothstep(-0.2, 0.3, d) * (1.0 - smoothstep(1.2, 2.2, d)) * 0.6   # beads only once the ice is thick
     alpha = np.maximum(alpha, halo).astype(np.float32)
     alpha[t_1d > 0.985, :] = 0.0
 
@@ -85,6 +156,7 @@ def main():
     rgba = np.stack([np.round(r * 255.0), np.round(g * 255.0), np.round(b * 255.0),
                      np.round(alpha * 255.0)], axis=-1).astype(np.uint8)
     Image.fromarray(rgba, mode="RGBA").save(out_dir / "rime_le.png", optimize=True)
+    save_dds(out_dir / "rime_le.dds", rgba)
 
     # Normal map + XP11 NORMAL_METALNESS encoding:
     # Low glossiness everywhere (matte chalky white ice, zero metallic sheen)
@@ -108,7 +180,8 @@ def main():
     ], axis=-1).astype(np.uint8)
     Image.fromarray(nml, mode="RGBA").save(out_dir / "rime_le_NML.png", optimize=True)
 
-    print("rime_le.png + rime_le_NML.png written")
+    print("rime_le.png/.dds + rime_le_NML.png written")
+    make_cap(out_dir)
 
 
 if __name__ == "__main__":

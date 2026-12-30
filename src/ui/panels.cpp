@@ -322,7 +322,7 @@ void draw_panels(Model& m, Commands& c, PanelState& st, float width, float heigh
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.24f, 0.34f, 1.0f));
         ImGui::BeginChild("banner", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("New aircraft. Fit the ice to its size?");
+        ImGui::TextUnformatted("No dedicated profile. Fit the ice to its size?");
         ImGui::SameLine((std::max)(px(300), ImGui::GetContentRegionMax().x - px(170)));
         if (ImGui::Button("Auto-Fit")) c.autofit = true;
         ImGui::SameLine();

@@ -334,6 +334,21 @@ static void test_zone_proportions() {
     auto st = ice::build_ice_cache(scan, dir + "/cache", cfg, "../textures");
     assert(st.ok);
     assert(st.span_m > 17.0f && st.length_m > 23.0f);
+    // v2.6.11: fuselage width measured from the mesh (R = 2 m), ice size from the 2 m chord.
+    assert(st.fuselage_half_width_m > 1.7f && st.fuselage_half_width_m < 2.3f);
+    assert(st.size_scale > 0.55f && st.size_scale < 0.80f);
+    for (const auto& v : read_vt(st.wings_stage_paths.back())) assert(std::fabs(v.p.x) > 1.9f);
+    {   // the profile can override the size factor
+        fs::create_directories(dir + "/profiles");
+        std::ofstream(dir + "/profiles/defaults.ini") << "ice_scale = 0.8\n";
+        const auto prof = ice::load_aircraft_profile(dir + "/profiles", "shape");
+        assert(prof.has_ice_scale && std::fabs(prof.ice_scale - 0.8f) < 1e-4f);
+        ice::BuildConfig c2 = cfg;
+        c2.ice_scale = prof.ice_scale;
+        fs::create_directories(dir + "/cache2");
+        const auto st2 = ice::build_ice_cache(scan, dir + "/cache2", c2, "../textures");
+        assert(st2.ok && std::fabs(st2.size_scale - 0.8f) < 1e-4f);
+    }
 
     std::vector<Vt> rime;
     if (!st.wings_stage_paths.empty())    for (const auto& v : read_vt(st.wings_stage_paths.back()))    rime.push_back(v);
@@ -980,7 +995,7 @@ void test_v263_le_uv_and_fan_disk() {
     std::string eng_obj = read_file(stats.engines_stage_paths.front());
     std::string nose_obj = read_file(stats.nose_stage_paths.front());
     assert(eng_obj.find("TEXTURE ../textures/rime_le.png") != std::string::npos);
-    assert(nose_obj.find("TEXTURE ../textures/rime_le.png") != std::string::npos);
+    assert(nose_obj.find("TEXTURE ../textures/rime_cap.png") != std::string::npos);
     std::cout << "v2.6.3 LE UV + fan disk + horns + nose test passed "
               << "(engines=" << stats.engines_tris
               << " horns=" << stats.horn_tris
@@ -1230,6 +1245,9 @@ int main() {
             return std::find(manifest.begin(), manifest.end(), name) != manifest.end();
         };
         assert(in_manifest("rime_le.png"));
+        assert(in_manifest("rime_le.dds"));
+        assert(in_manifest("rime_cap.png"));
+        assert(in_manifest("rime_cap.dds"));
         assert(in_manifest("rime_le_NML.png"));
         assert(in_manifest("rime.png"));
         assert(in_manifest("rime_NML.png"));
@@ -1243,6 +1261,40 @@ int main() {
             if (fs::exists("textures")) assert(fs::exists(p));
         }
         std::cout << "v2.6.5 attached texture manifest test passed (" << manifest.size() << " files)\n";
+    }
+    // v2.6.12: Parked aircraft must not grow in-flight leading-edge ice, and L/R engine heat is independent.
+    {
+        ice::IceController ctrl;
+        ice::SimInputs parked;
+        parked.on_ground = true;
+        parked.ground_speed_ms = 0.0f;
+        parked.airspeed_ms = 0.0f;
+        parked.oat_deg_c = -8.0f;
+        parked.precip_ratio = 0.8f;
+        parked.cloud_factor = 1.0f;
+        ice::IceOutputs out;
+        for (int i = 0; i < 60; ++i) out = ctrl.update(0.5f, parked);
+        assert(out.wings_level < 0.001f);
+        assert(out.engine_l_level < 0.001f);
+        assert(out.engine_r_level < 0.001f);
+        assert(out.unheated_level < 0.001f);
+        assert(out.ground_frost_level > 0.45f);
+
+        ice::IceController ctrl2;
+        ice::SimInputs flight;
+        flight.on_ground = false;
+        flight.ground_speed_ms = 120.0f;
+        flight.airspeed_ms = 120.0f;
+        flight.oat_deg_c = -10.0f;
+        flight.cloud_factor = 1.0f;
+        flight.has_per_engine_heat = true;
+        flight.inlet_heat_l = true;
+        flight.inlet_heat_r = false;
+        for (int i = 0; i < 120; ++i) out = ctrl2.update(0.5f, flight);
+        assert(out.engine_l_level < 0.05f);
+        assert(out.engine_r_level > 0.25f);
+        assert(out.engines_level >= out.engine_r_level - 1e-4f);
+        std::cout << "v2.6.12 parked-LE and per-engine L/R anti-ice tests passed\n";
     }
     std::cout << "ALL v2.6.5 TESTS PASSED!\n"
               << "  ext_tris=" << stats.exterior_tris

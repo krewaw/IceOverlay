@@ -88,6 +88,9 @@ void merge_ini_file(const std::string& path, AircraftProfile& prof) {
         } else if (key == "curvature_boost") {
             float v = 0.0f;
             if (parse_float(val, v)) { prof.curvature_boost = v; prof.has_curvature_boost = true; }
+        } else if (key == "ice_scale") {
+            float v = 0.0f;
+            if (parse_float(val, v) && v > 0.0f) { prof.ice_scale = v; prof.has_ice_scale = true; }
         } else if (key == "enable_glass_ice") {
             bool b = true;
             if (parse_bool(val, b)) { prof.enable_glass = b; prof.has_enable_glass = true; }

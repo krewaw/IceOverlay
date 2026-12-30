@@ -22,6 +22,7 @@ struct AircraftProfile {
     bool  has_windward_min     = false; float windward_min     = 0.42f;
     bool  has_ground_up_min    = false; float ground_up_min    = 0.62f;
     bool  has_curvature_boost  = false; float curvature_boost  = 0.30f;
+    bool  has_ice_scale        = false; float ice_scale        = 1.00f;
     bool  has_enable_glass     = false; bool  enable_glass     = true;
     bool  has_glass_double     = false; bool  glass_double     = false;
     bool  has_nudge_default    = false; float nudge_y_m        = 0.0f; float nudge_z_m = 0.0f;

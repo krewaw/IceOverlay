@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.6.12
+
+- **No in-flight leading-edge icing while parked:** `IceController::update()` now sets leading-edge accretion speed to `0` when `on_ground && ground_speed_ms < 25 m/s`, so parked aircraft only accumulate `ground_frost` (and window frost) unless X-Plane explicitly reports airframe/inlet ice.
+- **Independent left/right engine anti-ice:** splits engine inlet lip overlays into `iceoverlay_engine_l.obj` (`iceoverlay/engine_l_level`, `x < 0`) and `iceoverlay_engine_r.obj` (`iceoverlay/engine_r_level`, `x >= 0`), reading `sim/cockpit2/ice/ice_inlet_heat_on_per_engine[0..1]` and `sim/flightmodel/failures/inlet_ice_per_engine[0..1]` separately. `iceoverlay/engines_level` remains `max(engine_l, engine_r)` for backward compatibility and UI.
+- **Auto-Fit banner fix:** suppresses the Auto-Fit prompt once any profile file (`g_last_profile.loaded_any`, e.g. `toliss_airbus.ini`) has already matched, and clarifies the wording when no profile exists.
+- **Tests:** added unit tests verifying zero leading-edge growth while parked and independent L/R engine anti-ice response.
+
+## 2.6.11
+
+По фото из X-Plane (B738):
+
+- Корень крыла: граница «крыло / необогреваемое» берётся по замеренной ширине фюзеляжа, а не 9% размаха. Убран прямой обрубок льда при включённом обогреве крыла.
+- Оперение целиком в необогреваемой зоне.
+- Низ фюзеляжа без кромочного льда (белые пятна на воздухозаборниках у шасси).
+- Нарастание: сначала крупинки по площади, потом сплошной слой. Гребень кромки плотнее краёв.
+- Нос: отдельная текстура `rime_cap` без «лучей» из центра, рваный крапчатый край.
+- Меню: ползунок кромок показывает наибольший из уровней крыла, двигателей и носа/хвоста.
+- Размер льда по хорде крыла; `ice_scale` в профиле.
+- Нужно заново нажать Rebuild ice cache. Заменить папку `textures`.
+- Проверено на синтетических моделях, не в X-Plane.
+
 ## 2.6.10
 
 По фото из других симуляторов: больше покрытие, тоньше слой, мельче рисунок.

@@ -55,7 +55,7 @@ float total_air_temp_c(float oat_c, float tas_ms) {
 
 void IceController::reset() {
     out_ = {};
-    rime_ = wings_ = engines_ = unheated_ = frost_ = cabin_ = cockpit_ = 0.0f;
+    rime_ = wings_ = engines_ = engine_l_ = engine_r_ = unheated_ = frost_ = cabin_ = cockpit_ = 0.0f;
     drive_ = 0.0f;
     first_auto_update_ = true;
 }
@@ -79,12 +79,14 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
         const float gl = glass_ice_opt    ? clamp01(test_glass_level)  : 0.0f;
         out_.exterior_level      = approach(out_.exterior_level,      e,  dt * kSpeed);
         out_.wings_level         = out_.exterior_level;
+        out_.engine_l_level      = out_.exterior_level;
+        out_.engine_r_level      = out_.exterior_level;
         out_.engines_level       = out_.exterior_level;
         out_.unheated_level      = out_.exterior_level;
         out_.ground_frost_level  = approach(out_.ground_frost_level,  g,  dt * kSpeed);
         out_.glass_level         = approach(out_.glass_level,         gl, dt * kSpeed);
         out_.cockpit_glass_level = approach(out_.cockpit_glass_level, gl, dt * kSpeed);
-        rime_ = wings_ = engines_ = unheated_ = out_.exterior_level;
+        rime_ = wings_ = engines_ = engine_l_ = engine_r_ = unheated_ = out_.exterior_level;
         frost_ = out_.ground_frost_level;
         cabin_ = out_.glass_level;
         cockpit_ = out_.cockpit_glass_level;
@@ -100,12 +102,19 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
         if (slow && in.oat_deg_c <= -3.0f) frost_ = 0.45f;
     }
 
-    // ---- leading edges (v2.1: separate wings / engines / unheated contours) ----------------
+    // ---- leading edges (v2.1: separate wings / engines L+R / unheated contours) ------------
     {
-        const float speed = 0.25f + 0.95f * ramp(15.0f, 130.0f, in.airspeed_ms);
-        const float sim_wing = sim_ice_gain((std::max)(in.frm_ice_left, in.frm_ice_right));
-        const float sim_eng  = sim_ice_gain((std::max)(in.inlet_ice_max, (std::max)(in.frm_ice_left, in.frm_ice_right) * 0.85f));
-        const float sim_unh  = sim_ice_gain((std::max)({in.frm_ice_left, in.frm_ice_right, in.inlet_ice_max}));
+        // v2.6.12: do not grow in-flight leading-edge ice while parked on the ground.
+        const float speed = slow ? 0.0f : (0.25f + 0.95f * ramp(15.0f, 130.0f, in.airspeed_ms));
+        const float frm_max  = (std::max)(in.frm_ice_left, in.frm_ice_right);
+        const float sim_wing = sim_ice_gain(frm_max);
+        const float raw_l    = in.has_per_engine_ice ? in.inlet_ice_l : in.inlet_ice_max;
+        const float raw_r    = in.has_per_engine_ice ? in.inlet_ice_r : in.inlet_ice_max;
+        const float sim_eng_l = sim_ice_gain((std::max)(raw_l, frm_max * 0.85f));
+        const float sim_eng_r = sim_ice_gain((std::max)(raw_r, frm_max * 0.85f));
+        const float sim_unh  = sim_ice_gain((std::max)({frm_max, raw_l, raw_r}));
+        const bool heat_l = in.inlet_heat_on || (in.has_per_engine_heat && in.inlet_heat_l);
+        const bool heat_r = in.inlet_heat_on || (in.has_per_engine_heat && in.inlet_heat_r);
 
         auto step_contour = [&](float& state, float sim_target, bool anti_ice_on, float grow_tau) {
             if (anti_ice_on) {
@@ -114,14 +123,16 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
                 state += drive_ * speed * dt / grow_tau;
                 if (sim_target > state) state = approach(state, sim_target, dt / 30.0f);
                 if (le > 1.5f) state -= (le - 1.5f) * dt / 400.0f;
-                else if (drive_ < 0.02f && sim_target < state) state -= dt / 900.0f;
+                else if ((slow || drive_ < 0.02f) && sim_target < state) state -= dt / 900.0f;
             }
             state = clamp01(state);
         };
 
-        step_contour(wings_,    sim_wing, in.wing_deice_on, 55.0f);
-        step_contour(engines_,  sim_eng,  in.inlet_heat_on, 50.0f);
-        step_contour(unheated_, sim_unh,  false,            48.0f);
+        step_contour(wings_,    sim_wing,  in.wing_deice_on, 55.0f);
+        step_contour(engine_l_, sim_eng_l, heat_l,           50.0f);
+        step_contour(engine_r_, sim_eng_r, heat_r,           50.0f);
+        engines_ = (std::max)(engine_l_, engine_r_);
+        step_contour(unheated_, sim_unh,   false,            48.0f);
         rime_ = wings_;
     }
 
@@ -157,6 +168,8 @@ IceOutputs IceController::update(float dt_sec, const SimInputs& in) {
     }
 
     out_.wings_level         = exterior_opt     ? wings_    : 0.0f;
+    out_.engine_l_level      = exterior_opt     ? engine_l_ : 0.0f;
+    out_.engine_r_level      = exterior_opt     ? engine_r_ : 0.0f;
     out_.engines_level       = exterior_opt     ? engines_  : 0.0f;
     out_.unheated_level      = exterior_opt     ? unheated_ : 0.0f;
     out_.exterior_level      = exterior_opt     ? rime_     : 0.0f;

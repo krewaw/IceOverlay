@@ -24,11 +24,19 @@ struct SimInputs {
     bool  window_heat_on   = false;  // heats cockpit windows only
     bool  wing_deice_on    = false;
     bool  inlet_heat_on    = false;
+    bool  has_per_engine_heat = false;
+    bool  inlet_heat_l     = false;
+    bool  inlet_heat_r     = false;
+    bool  has_per_engine_ice  = false;
+    float inlet_ice_l      = 0.0f;
+    float inlet_ice_r      = 0.0f;
 };
 
 struct IceOutputs {
     float wings_level         = 0.0f;  // heated wing leading edges (cleared by wing_deice_on)
-    float engines_level       = 0.0f;  // engine inlet lips (cleared by inlet_heat_on)
+    float engines_level       = 0.0f;  // max(engine_l, engine_r) for UI & backward compat
+    float engine_l_level      = 0.0f;  // left engine inlet lip (x < 0)
+    float engine_r_level      = 0.0f;  // right engine inlet lip (x >= 0)
     float unheated_level      = 0.0f;  // tail, nose, unheated edges
     float exterior_level      = 0.0f;  // max(wings, engines, unheated) for UI & backward compat
     float ground_frost_level  = 0.0f;  // top surfaces
@@ -80,6 +88,8 @@ private:
     float rime_ = 0.0f;
     float wings_ = 0.0f;
     float engines_ = 0.0f;
+    float engine_l_ = 0.0f;
+    float engine_r_ = 0.0f;
     float unheated_ = 0.0f;
     float frost_ = 0.0f;
     float cabin_ = 0.0f;

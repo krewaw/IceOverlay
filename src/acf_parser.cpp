@@ -663,7 +663,8 @@ bool export_attached_zone_obj(const std::vector<std::string>& src_paths,
 const std::vector<std::string>& attached_texture_files() {
     static const std::vector<std::string> kFiles = {
         "rime.png", "rime_NML.png",
-        "rime_le.png", "rime_le_NML.png",
+        "rime_le.png", "rime_le.dds", "rime_le_NML.png",
+        "rime_cap.png", "rime_cap.dds",
         "frost.png", "frost.dds", "frost_NML.png", "frost_edge.png",
         "glass.png", "glass_NML.png",
     };

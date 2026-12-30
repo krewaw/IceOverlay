@@ -47,6 +47,7 @@ struct BuildConfig {
     bool  enable_glass_ice    = true;
     bool  glass_double_sided  = true;    // show window frost from inside the cockpit too
     int   stage_count         = kIceStages;
+    float ice_scale           = 0.0f;    // LE ice size factor; 0 = from the wing chord
     std::vector<EngineNacelle> engines;  // explicit inlet lips; empty -> all wing/tail go to Wings
     bool  enable_probe        = false;
     Vec3  probe_pos_m         = {0.0f, 0.0f, 0.0f};
@@ -54,9 +55,13 @@ struct BuildConfig {
 
 struct BuildStats {
     bool ok = false;
+    float size_scale = 1.0f;                 // applied ice size factor
+    float fuselage_half_width_m = 0.0f;
     std::vector<std::string> exterior_stage_paths;     // aggregate / fallback (rime.png)
     std::vector<std::string> wings_stage_paths;        // wings + horizontal tail (rime.png)
-    std::vector<std::string> engines_stage_paths;      // engine inlet lips (rime.png)
+    std::vector<std::string> engines_stage_paths;      // engine inlet lips aggregate/fallback
+    std::vector<std::string> engine_l_stage_paths;     // left engine inlet lip (x < 0)
+    std::vector<std::string> engine_r_stage_paths;     // right engine inlet lip (x >= 0)
     std::vector<std::string> unheated_stage_paths;     // vertical tail + other unheated (rime.png)
     std::vector<std::string> nose_stage_paths;         // separate nose cap (triplanar rime.png)
     std::vector<std::string> ground_stage_paths;       // flat top surfaces (frost.png)
@@ -94,7 +99,7 @@ constexpr int kMaxAnimDrefs = 200;
 std::string anim_proxy_name(int index);   // "iceoverlay/anim/000" ...
 
 // Alpha-test cutoff used by stage k (1..count) of a zone.
-enum class ZoneTex { Rime, Frost, Glass };
+enum class ZoneTex { Rime, Frost, Glass, Cap };   // Cap = rime on the radome
 float stage_cutoff(ZoneTex zone, int k, int count);
 
 BuildStats build_ice_cache(
